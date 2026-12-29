@@ -357,7 +357,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	var instructionFile, instructionChannel string
 	if execution.TaskInstructions != "" {
 		switch {
-		case codex && len(codexTaskConfig(execution.TaskInstructions)) < maxResumeArgv-2048 &&
+		case codex && len(codexTaskConfig(execution.TaskInstructions)) < termherdr.MaxResumeArgv-2048 &&
 			n.taskCodexChannel(ctx, launcher, cwd, argv, codexPaneEnv(launch)):
 			instructionChannel = "codex"
 			argv = codexTaskArgs(argv, execution.TaskInstructions)
@@ -658,7 +658,7 @@ func (o *claudeStart) Start(req *claudeStartRequest) (*proto.Session, error) {
 		}
 	}
 	lineSpec.Mode, lineSpec.DispatchReadonly, lineSpec.Visitor, lineSpec.Display, lineSpec.SkipLiveReplies = effectiveMode, enforceReadonly, visitor, spec.Display, skipLive
-	line := termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, lineSpec, args+modelpool.ModeFlags(effectiveMode, effort)+planThenFlags(effectiveMode, planThen), localShellQuote)
+	line := termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, lineSpec, args+modelpool.ModeFlags(effectiveMode, effort)+secgate.PlanThenFlags(effectiveMode, planThen, proto.PermissionModes), localShellQuote)
 	if execution.SecretTicket != "" {
 		line = n.withSecretTicket(line, launcher, execution.SecretTicket, localShellQuote)
 	}
@@ -682,7 +682,7 @@ func (o *claudeStart) Start(req *claudeStartRequest) (*proto.Session, error) {
 		explicitMode: explicitMode, readonly: enforceReadonly, visitor: visitor, resumed: resume != "", skipLiveReplies: skipLive, policy: mcpPolicy, prev: prev}
 	if c.resumed {
 		if old := n.queuedModelOf(id); old != nil {
-			c.queued = old.Failed(errQueuedModelGone.Error())
+			c.queued = old.Failed(modelpool.ErrQueuedModelGone.Error())
 		}
 	}
 	n.state.startClaude(ctx, id, n.resolveAlias, startPlaceOf(ctx, launch, pane, id), launcher, cwd, execution, c)
@@ -1210,15 +1210,6 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 		n.readonlyReports.Make().RevokeSession(id)
 	}
 	return err
-}
-
-// exitCommand: the message is Claude's or Codex's own command to quit (/exit, /quit).
-func exitCommand(text string) bool {
-	switch strings.TrimSpace(text) {
-	case "/exit", "/quit":
-		return true
-	}
-	return false
 }
 
 // exitAgent is a message that only says to quit: a running agent is stopped as session.stop does (its tab stays with

@@ -44,6 +44,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/focusbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
+	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
@@ -312,7 +313,7 @@ type Node struct {
 	waiting   map[string]*watch
 	traexLive map[string]bool         // traex session ids live on the previous sessionList pass (stopped-thread history refresh)
 	launches  map[string]claudeLaunch // herdr pane -> how Persona started its Claude, for herdr's restore (herdrresume.go)
-	resumes   resumeLocks             // one resume report at a time per herdr pane (herdrresume.go reportResume)
+	resumes   termherdr.ResumeLocks   // one resume report at a time per herdr pane (herdrresume.go reportResume)
 	panes     panes.PaneBook          // which session runs in which pane and what the hosts said; it has its own lock
 	processes nodeassistant.Owner
 	// assistantState is the single handle for assistant-Chat fields that no root
@@ -409,7 +410,7 @@ type Node struct {
 	ccPlugins ccPluginRegistry
 	// uncertainResumes: resumes whose outcome was uncertain, which the assistant's next resume waits out
 	// (stop_provenance.go).
-	uncertainResumes resumeStarts
+	uncertainResumes sessionexec.RecentStarts
 	// freshForks: branches nothing has started yet, which a message may start (stopped.go); a stopped agent may not.
 	freshForks        map[string]bool
 	starts            startLog // sessions starting in the background (starting.go)
@@ -1158,7 +1159,7 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	}, func(v sessionState) bool { return v.Guest != nil && len(v.Guest) == 0 },
 		func(id string, v sessionState, ver, epoch uint64) { _ = n.notifyStateVer(id, v, ver, epoch) })
 	n.state.persistMu.Unlock()
-	n.replayAssistantRestarts()
+	nodeassistant.ReplayRestarts(n.dir, n.state.replayRestart, n.logf)
 	n.state.rememberOlderStarts(res.OlderStarts)
 	if applied, _ := n.stopLoss.ApplyStateLoad(res.StopLoss); applied {
 		n.stopLoss.ScheduleInterrupt(ctx, func() { _ = n.interruptStopLossMatches() })
@@ -1977,7 +1978,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := n.switchNowElsewhere(method, targetSID, cleanParams); err != nil {
 			return nil, err
 		}
-		dctx := withRuntimeDispatchCtx(ctx, gen, true)
+		dctx := runtimeextras.WithRuntimeDispatchCtx(ctx, gen, true)
 		if isAgyDesktopSessionID(targetSID) {
 			dctx = runtimeextras.WithRuntimeDesktopDispatchCtx(ctx, gen, true, memRev)
 		}
@@ -2012,7 +2013,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := n.switchNowElsewhere(method, p.SessionID, params); err != nil {
 			return nil, err // the runtime would take the message without the switch (launcher_switch.go)
 		}
-		dctx := withRuntimeDispatchCtx(ctx, gen, false)
+		dctx := runtimeextras.WithRuntimeDispatchCtx(ctx, gen, false)
 		if isAgyDesktopSessionID(p.SessionID) {
 			dctx = runtimeextras.WithRuntimeDesktopDispatchCtx(ctx, gen, false, memRev)
 		}
