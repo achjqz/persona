@@ -32,9 +32,9 @@ func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			n := assistantNode(t)
 			p := fakeAssistantProc("conv-1", 4001, "", c.dead, c.reaped)
-			nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "codex-key"}, nil, nil, nil)
+			nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "codex-key"}, nil)
 			n.mu.Lock()
-			got := n.installAdoptedLocked("conv-1", p)
+			got := n.installAdoptedLocked(p)
 			n.mu.Unlock()
 			if got != c.installed {
 				t.Fatalf("installed %v, want %v", got, c.installed)
@@ -59,7 +59,7 @@ func TestAdoptRacingAnExitNeverOrphansTheProcess(t *testing.T) {
 		a.keeperState, b.keeperState = k, k
 		p := fakeAssistantProc(id, 4100+i, "", false, false)
 		exitWatched(p)
-		nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil, nil, nil)
+		nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
 		var wg sync.WaitGroup
 		if i%2 == 1 { // a restore on b
 			b.bindOwner(p)
@@ -75,13 +75,41 @@ func TestAdoptRacingAnExitNeverOrphansTheProcess(t *testing.T) {
 		}
 		wg.Go(func() { k.adopt(b) })
 		wg.Go(func() { // what the exit does the moment Wait returns, and once the group is swept
-			a.detachReaped(p, id, key, nil)
+			p.WaitedFor()
+			a.detachReaped(p)
 			exits(p)
 			a.retireAuthority(true, p, false)
 		})
 		wg.Wait()
 		if b.processes.Has(id) || b.processes.Provisional(key) != nil || a.processes.Has(id) || a.processes.Provisional(key) != nil || k.sessions.Has(id, p) {
 			t.Fatalf("round %d: the exited process stayed in a table", i)
+		}
+	}
+}
+
+// An app-server that exits while its start names the conversation and publishes it leaves no row of the conversation behind, in whatever order the two go. Run with -race.
+func TestCodexExitingAsItIsNamedLeavesNothing(t *testing.T) {
+	const id, key = "conv-named", "codex-named"
+	n := assistantNode(t)
+	for i := range 400 {
+		k := newAssistantKeeper()
+		n.keeperState = k
+		p := testProc(agentexec.ProcessStart{Agent: "codex", Cmd: &exec.Cmd{Process: &os.Process{Pid: 4500 + i}}})
+		p.WatchedOn(nil, nil, false)
+		nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
+		n.bindOwner(p)
+		n.processes.Register("", key, p)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			n.mu.Lock()
+			p.Named(id)
+			n.mu.Unlock()
+			n.publishSession(p)
+		})
+		wg.Go(func() { p.WaitedFor(); n.AssistantExited(p, nil) })
+		wg.Wait()
+		if n.processes.Has(id) || n.processes.Provisional(key) != nil || k.sessions.Present(id) {
+			t.Fatalf("round %d: session %v, key %v, kept %v", i, n.processes.Has(id), n.processes.Provisional(key) != nil, k.sessions.Present(id))
 		}
 	}
 }
@@ -96,7 +124,7 @@ func TestLocalAssistantRootsLeaveOutDeadAndReusedPIDs(t *testing.T) {
 	n.processes.Register("reused", "", fakeAssistantProc("reused", 104, "s104", false, false))
 	n.processes.Register("unmarked", "", fakeAssistantProc("unmarked", 105, "", false, false)) // the system tells no start here
 	codex := fakeAssistantProc("", 107, "s107", true, true)
-	nodeassistant.NewCodexConn(codex, agentexec.CodexLink{Key: "codex-dead"}, nil, nil, nil)
+	nodeassistant.NewCodexConn(codex, agentexec.CodexLink{Key: "codex-dead"}, nil)
 	n.processes.Register("", "codex-dead", codex)
 	n.processes.KeepSpare(fakeAssistantProc("spare", 106, "s106", false, false))
 	roots := n.localAssistantRoots()
@@ -129,7 +157,7 @@ func TestSweepAssistantsDropsExitedProcessesAndTheirKeys(t *testing.T) {
 	n := assistantNode(t)
 	dead := fakeAssistantProc("conv-dead", 4201, "", true, true)
 	dead.HoldTurn()
-	nodeassistant.NewCodexConn(dead, agentexec.CodexLink{Key: "codex-dead"}, nil, nil, nil)
+	nodeassistant.NewCodexConn(dead, agentexec.CodexLink{Key: "codex-dead"}, nil)
 	n.processes.Register("conv-dead", "codex-dead", dead)
 	n.sweepAssistants()
 	n.mu.Lock()
@@ -140,7 +168,7 @@ func TestSweepAssistantsDropsExitedProcessesAndTheirKeys(t *testing.T) {
 	}
 
 	held := fakeAssistantProc("conv-held", 4202, "", true, true)
-	nodeassistant.NewCodexConn(held, agentexec.CodexLink{Key: "codex-held"}, nil, nil, nil)
+	nodeassistant.NewCodexConn(held, agentexec.CodexLink{Key: "codex-held"}, nil)
 	n.processes.Register("conv-held", "codex-held", held)
 	if n.takeAssistant("conv-held") != held || n.processes.Provisional("codex-held") != nil {
 		t.Fatal("takeAssistant left the Codex key naming the conversation")

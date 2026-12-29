@@ -3,6 +3,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"os"
@@ -302,12 +303,12 @@ func TestExternalCancelCompletedStartupDoesNotOwnProcessLifetime(t *testing.T) {
 	f, launcher, execution, _ := externalAssistantFixture(t)
 	ctx, finish := f.n.beginExternalStartup(t.Context(), execution.External.SessionID)
 	defer finish()
-	// The shared startup lifecycle (launch under the startup lock, kill until detached) is what the hosted
+	// The shared startup lifecycle (kill until detached) is what the hosted
 	// external path uses too; drive it with a real short-lived command here instead of the removed direct wrapper.
 	startup := externalStartupOf(ctx)
 	cmd := exec.Command("/bin/sh", "-c", "/bin/sleep 0.1")
 	kill := func() { _ = osproc.StopGroup(cmd.Process.Pid, true) }
-	if err := startup.launch(cmd.Start, kill); err != nil {
+	if err := cmp.Or(cmd.Start(), startup.launched(kill)); err != nil {
 		t.Fatal(err)
 	}
 	if err := finishExternalStartup(ctx); err != nil {

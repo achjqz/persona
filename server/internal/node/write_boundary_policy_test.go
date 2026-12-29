@@ -118,7 +118,8 @@ func TestWriteLaunchPolicyWithoutAPolicy(t *testing.T) {
 	n.mu.Lock()
 	n.processes.Register("crashed", "", crashed)
 	n.mu.Unlock()
-	n.detachReaped(crashed, "crashed", "", nil)
+	crashed.WaitedFor()
+	n.detachReaped(crashed)
 	if got := n.launchWritePolicy(ctx, "crashed", main); !got.Equal(enforced) {
 		t.Fatalf("replacement of a crashed protected process starts with %+v, want %+v", got, enforced)
 	}

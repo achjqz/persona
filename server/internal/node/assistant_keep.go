@@ -6,7 +6,6 @@ import (
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
-	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -75,9 +74,8 @@ type assistantKeeper struct {
 	sessions  *nodeassistant.Residents                   // sole live-process authority, guarded by mu
 	router    *resident.Router[nodeassistant.Connection] // shared owner, bound once per reconnect
 	// recovery is the process-long cross-generation table shared with every Node generation (#33387, W5-5).
-	recovery    *assistantrecovery.Registry[*assistantTurnRecovery]
-	fallbacks   map[string]*assistantFallback // the conversations' holds on a fallback (assistant_fallback_hold.go)
-	unavailable map[string]time.Time          // models a recovery found the gateway does not serve, by launcher
+	recoveries *nodeassistant.Recoveries
+	holds      nodeassistant.Holds // of the connection that ended, for the next
 
 	policy   *execpolicy.Snapshot
 	launches execpolicy.Launches
@@ -87,7 +85,7 @@ type assistantKeeper struct {
 }
 
 func newAssistantKeeper() *assistantKeeper {
-	return &assistantKeeper{sessions: nodeassistant.NewResidents(), router: resident.NewRouter[nodeassistant.Connection](), recovery: assistantrecovery.NewRegistry[*assistantTurnRecovery]()}
+	return &assistantKeeper{sessions: nodeassistant.NewResidents(), router: resident.NewRouter[nodeassistant.Connection](), recoveries: nodeassistant.NewRecoveries()}
 }
 
 // keeper returns the process-long compat view; a standalone/test Node has none (nil).
@@ -103,13 +101,14 @@ func (k *assistantKeeper) registerSession(p *nodeassistant.Process) { // nil-kee
 	if k == nil {
 		return
 	}
-	k.sessions.StoreLocked(&k.mu, p.ID(), p)
+	id, _ := nodeassistant.ExitSnapshot(p)
+	k.sessions.StoreLocked(&k.mu, id, p)
 }
 func (n *Node) publishSession(p *nodeassistant.Process) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	installed := n.installAdoptedLocked(p.ID(), p) // keyed view+owner bind for normal starts and W6-3a direct restores (F6)
-	if installed {                                 // false: it exited while it started, and its exit has left the tables already
+	installed := n.installAdoptedLocked(p) // keyed view+owner bind for normal starts and W6-3a direct restores (F6)
+	if installed {                         // false: it exited while it started, and its exit has left the tables already
 		n.keeper().registerSession(p)
 	}
 	return installed
@@ -129,32 +128,19 @@ func (k *assistantKeeper) keep(owner *Node, procs map[string]*nodeassistant.Proc
 			k.sessions.DeleteIf(id, p)
 			k.rememberPendingTaskStopLocked(p)
 			keepLaunch(&k.launches, p)
-			k.recovery.DeleteIf(id, func(r *assistantTurnRecovery) bool { return r.proc == p }, nil) // exact chain only; a same-id replacement's rebound row stays (#33387 P2)
+			k.recoveries.DropOf(id, p) // exact chain only; a same-id replacement's rebound row stays (#33387 P2)
 			stop = append(stop, p)
 		}
 	}
 	return stop
 }
 
-// keepFallbacks takes an ended connection's holds on a fallback and the models found unavailable for the next one: a hub restart must not move conversations back onto a model that refused or does not exist. Caller holds owner.mu (the order keep takes them in).
-func (k *assistantKeeper) keepFallbacks(fallbacks map[string]*assistantFallback, unavailable map[string]time.Time) {
-	if len(fallbacks) == 0 && len(unavailable) == 0 {
-		return
-	}
+// keepHolds keeps what an ended connection knew of its conversations' models for the next one, beside what an earlier one
+// that nobody took over from left. The Node's mutex is held (the order keep takes them in).
+func (k *assistantKeeper) keepHolds(left nodeassistant.Holds) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if len(fallbacks) > 0 && k.fallbacks == nil {
-		k.fallbacks = map[string]*assistantFallback{}
-	}
-	for id, f := range fallbacks {
-		k.fallbacks[id] = f
-	}
-	if len(unavailable) > 0 && k.unavailable == nil {
-		k.unavailable = map[string]time.Time{}
-	}
-	for key, until := range unavailable {
-		k.unavailable[key] = until
-	}
+	k.holds.Add(left)
 }
 
 var assistantAdoptBeforeInstallGate func(*nodeassistant.Process) // test seam: process dies between the attributable check and install (#33387 W5-5b)
@@ -162,8 +148,8 @@ var assistantAdoptBeforeInstallGate func(*nodeassistant.Process) // test seam: p
 func (k *assistantKeeper) adopt(n *Node) []*nodeassistant.Process {
 	k.mu.Lock()
 	kept := k.sessions.Clone()
-	fallbacks, unavailable := k.fallbacks, k.unavailable
-	k.fallbacks, k.unavailable = nil, nil
+	holds := k.holds
+	k.holds = nodeassistant.Holds{}
 	snapshot := k.policy
 	k.policy = nil
 	k.mu.Unlock()
@@ -171,27 +157,7 @@ func (k *assistantKeeper) adopt(n *Node) []*nodeassistant.Process {
 	if snapshot != nil {
 		n.policy.Handover(*snapshot)
 	}
-	if len(unavailable) > 0 {
-		n.mu.Lock()
-		if n.unavailable == nil {
-			n.unavailable = map[string]time.Time{}
-		}
-		for key, until := range unavailable {
-			n.unavailable[key] = until
-		}
-		n.mu.Unlock()
-	}
-	if len(fallbacks) > 0 {
-		n.mu.Lock()
-		if n.fallbacks == nil {
-			n.fallbacks = map[string]*assistantFallback{}
-		}
-		for id, f := range fallbacks {
-			n.fallbacks[id] = f
-		}
-		n.mu.Unlock()
-	}
-	reg := n.recoveryReg()
+	n.processes.TakeHolds(holds)
 	var out []*nodeassistant.Process
 	var resume []adoptedFailure
 	for id, p := range kept {
@@ -203,40 +169,25 @@ func (k *assistantKeeper) adopt(n *Node) []*nodeassistant.Process {
 				k.rememberPendingTaskStopLocked(p)
 				keepLaunch(&n.policy, p)
 				k.sessions.Delete(id)
-				reg.DeleteIf(id, func(r *assistantTurnRecovery) bool { return r.proc == p }, nil)
+				k.recoveries.DropOf(id, p)
 			}
 			n.processes.ForgetProc(id, p) // W6-3a: direct birth may hold this view entry
 			k.mu.Unlock()
 			n.mu.Unlock()
 			continue
 		}
-		busy, _, _, _ := p.Activity()
-		var r *assistantTurnRecovery
-		var pending *assistantPendingFailure
-		reg.Lock()
-		table := reg.Table()
-		r = table[id]
-		if r != nil {
-			pending = r.pending
-			if r.finished || (!busy && pending == nil) { // completed between handover and adoption
-				delete(table, id)
-				r = nil
-			} else { // pending stays until resumeAdoptedFailures; it still holds the turn
-				r.running, r.done, r.proc = false, nil, p
-			}
-		}
-		reg.Unlock()
+		r, pending := k.recoveries.TakeOver(id, p) // pending stays until resumeAdoptedFailures; it still holds the turn
 		if assistantAdoptBeforeInstallGate != nil {
 			assistantAdoptBeforeInstallGate(p)
 		}
 		p.TakenOver() // hot takeover from the previous Node generation (#41396)
-		installed := n.installAdoptedLocked(id, p)
+		installed := n.installAdoptedLocked(p)
 		if !installed {
 			k.rememberPendingTaskStopLocked(p)
 			keepLaunch(&n.policy, p)
 			k.sessions.Delete(id) // a dead process leaves the authority; a replacement's entry is untouched by identity
 			if r != nil {
-				reg.DeleteIf(id, func(v *assistantTurnRecovery) bool { return v == r }, nil)
+				k.recoveries.Leaves(id, r)
 			} // exact chain only, not a replacement
 		}
 		k.mu.Unlock()
@@ -259,26 +210,18 @@ func (k *assistantKeeper) adopt(n *Node) []*nodeassistant.Process {
 	return out
 }
 
-// installAdoptedLocked registers p in n's derived view unless it exited meanwhile (false; n.mu held), linking its owner; the reaped-after-link check excludes an exit so a dead proc never stays in the directory index.
-func (n *Node) installAdoptedLocked(id string, p *nodeassistant.Process) bool {
+// installAdoptedLocked has p on n and found there, unless it ended meanwhile (false). n.mu is held. On n first: an exit
+// from then on looks in n's tables.
+func (n *Node) installAdoptedLocked(p *nodeassistant.Process) bool {
 	n.bindOwner(p)
-	if p.Stopped() || !p.Attributable() { // recheck the claim-to-install stop gap; drop a direct-birth entry already in view
-		n.processes.ForgetProc(id, p)
-		return false
-	}
-	var key string
-	if p.Codex() != nil {
-		key = p.Codex().StartedWith().Key
-	}
-	n.processes.Register(id, key, p)
-	return true
+	return n.processes.Install(p)
 }
 
 // adoptedFailure is a failed turn a handover carried, with its recovery and the result to resume it from.
 type adoptedFailure struct {
 	p       *nodeassistant.Process
-	r       *assistantTurnRecovery
-	failure *assistantPendingFailure
+	r       *nodeassistant.Recovery
+	failure *nodeassistant.Failure
 }
 
 // resumeAdoptedFailures continues the failures adopt carried once session state has loaded (startState): an earlier send
@@ -290,11 +233,9 @@ func (n *Node) resumeAdoptedFailures(loaded bool) {
 	n.mu.Unlock()
 	for _, item := range resume {
 		n.mu.Lock()
-		if n.recoveryReg().Lookup(item.p.ID()) == item.r {
-			item.r.pending = nil // going on from it now
-		}
+		n.recoveries().Resumes(item.p.ID(), item.r)
 		n.mu.Unlock()
-		if !loaded || !n.recoverAssistantResultFor(item.p, item.r, true, item.failure.text, item.failure.kinds...) {
+		if text, kinds := item.failure.Said(); !loaded || !n.recoverAssistantResultFor(item.p, item.r, true, text, kinds...) {
 			n.finishAssistantRecovery(item.p, item.r)
 		}
 	}
@@ -303,11 +244,14 @@ func (n *Node) resumeAdoptedFailures(loaded bool) {
 func (k *assistantKeeper) forget(p *nodeassistant.Process, keepRecovery bool) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.sessions.Has(p.ID(), p) {
+	id, _ := nodeassistant.ExitSnapshot(p) // it may be named at this moment
+	if k.sessions.Has(id, p) {
 		k.rememberPendingTaskStopLocked(p)
 		keepLaunch(&k.launches, p)
-		k.sessions.Delete(p.ID())
-		k.recovery.DeleteIf(p.ID(), func(r *assistantTurnRecovery) bool { return !keepRecovery && r.proc == p }, nil) // terminal retire clears only this proc's chain; a restart replacement keeps it for the successor rebind (#33387 P1)
+		k.sessions.Delete(id)
+		if !keepRecovery { // terminal retire clears only this proc's chain; a restart replacement keeps it for the successor rebind (#33387 P1)
+			k.recoveries.DropOf(id, p)
+		}
 	}
 }
 
@@ -326,7 +270,7 @@ func ownerOf(p *nodeassistant.Process, n *Node) *Node {
 }
 
 // AssistantLog is where a process on n says what went wrong.
-func (n *Node) AssistantLog(format string, args ...any) { n.logger.Printf(format, args...) }
+func (n *Node) AssistantLog(format string, args ...any) { n.logf(format, args...) }
 
 // resumeAssistants: the new-connection Node took kept conversations over. Their state goes to the hub (nothing told
 // was lost; this Node starts from the hub's), and in-flight text is sent again so a reconnecting app sees the answer continue.
@@ -384,25 +328,10 @@ func (n *Node) handOverAssistants() {
 	n.mu.Lock()
 	n.assistantState.recoveryClosed = true
 	// The table was published empty at AttachWithTransport before handoff, so gap failures write this same table (#33387).
-	snapshot := n.recoveryReg().Clone()
-	recovering := make([]string, 0, len(snapshot))
-	for id := range snapshot {
-		recovering = append(recovering, id)
-	}
+	recoveries := n.recoveries()
 	n.mu.Unlock()
-	for _, id := range recovering {
-		for {
-			n.mu.Lock()
-			reg := n.recoveryReg()
-			r := reg.Lookup(id)
-			var done chan struct{}
-			if r != nil {
-				done = turnRecoveryDone(reg, r)
-			}
-			n.mu.Unlock()
-			if r == nil || done == nil {
-				break
-			}
+	for id := range recoveries.Standing() {
+		for done, _ := recoveries.Sending(id); done != nil; done, _ = recoveries.Sending(id) {
 			<-done // the active send has delivered or the chain has published its final state; no old sender remains
 		}
 		// Also serialize with any ordinary in-flight send before the process changes owner.
@@ -411,9 +340,7 @@ func (n *Node) handOverAssistants() {
 	}
 	n.mu.Lock()
 	stop := n.keeper().keep(n, n.processes.Drain())
-	n.keeper().keepFallbacks(n.fallbacks, n.unavailable)
-	n.fallbacks, n.unavailable = nil, nil
-
+	n.keeper().keepHolds(n.processes.LeaveHolds())
 	n.mu.Unlock()
 	for _, p := range stop {
 		p.Stop()

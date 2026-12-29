@@ -225,7 +225,8 @@ func TestCodexStopLedgerSurvivesKeeperExitBeforeCleanReturns(t *testing.T) {
 			go func() { stopped <- interruptAssistantEntry(old, p.ID()) }()
 			clean := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/clean")
 			old.handOverAssistants()
-			old.detachReaped(p, p.ID(), conn.StartedWith().Key, nil)
+			p.WaitedFor()
+			old.detachReaped(p)
 			defer exits(p)
 
 			if adopted := next.keeper().adopt(next); len(adopted) != 0 {

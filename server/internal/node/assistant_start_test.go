@@ -76,16 +76,26 @@ func TestAssistantSendKeepsFrozenInstructionsUntilCompaction(t *testing.T) {
 	w63Check(t, p != first && p != nil && nowOf(p).Model.FixedInstructions == "ring", "did not adopt updated instructions after compaction")
 }
 
+// closingProxy is a cache proxy that says when its process's cleanup closes it.
+type closingProxy struct {
+	nodeassistant.WarmProxy
+	closed func()
+}
+
+func (p closingProxy) CloseListener() { p.closed() }
+func (closingProxy) Tripped() bool    { return false }
+
 // A process that exited while another took its conversation leaves the tables and the new answer alone; the last one clears its own.
 func TestReplacedProcessLeavesItsSuccessorAlone(t *testing.T) {
 	n, p, q := assistantNode(t), startedLike(fakeAssistantProc("conv", 1, "", false, false), func(v *procNow) { v.Cmd, v.Partial = &exec.Cmd{}, "old answer" }), startedLike(fakeAssistantProc("conv", 2, "", false, false), func(v *procNow) { v.Stdin, v.Partial = &stdinBuf{}, "new answer" })
 	n.keeperState = newAssistantKeeper()
-	p.WatchedOn(nil, nil, false)
-	q.WatchedOn(nil, nil, false)
-	n.watchClaudeExit(p, &exec.Cmd{}, nil, func() {}, func() {}, func() { // p's cleanup is still running
+	p.WatchedOn(nil, closingProxy{closed: func() { // p's cleanup is still running
 		n.publishSession(q)
 		n.flushPartial(q)
-	})
+	}}, false)
+	q.WatchedOn(nil, nil, false)
+	p.WaitedFor()
+	n.AssistantExited(p, nil)
 	n.flushPartial(p)
 	n.publishSession(p)
 	shown := n.execution().Output().Delta("conv")
@@ -97,6 +107,7 @@ func TestReplacedProcessLeavesItsSuccessorAlone(t *testing.T) {
 	n.readAssistant(p, strings.NewReader(`{"type":"result","subtype":"success"}`))
 	st, _ := n.state.get("conv")
 	w63Check(t, st.Compaction.Running() && n.exitErrors["conv"].text != "", "the replaced process's late result ended its successor's compaction or cleared its error")
-	n.watchCodexExit(q, &nodeassistant.CodexConn{}, "", func() error { return nil }, func() {})
+	q.WaitedFor()
+	n.AssistantExited(q, nil)
 	w63Check(t, n.execution().Output().Delta("conv") == "" && !n.keeperState.sessions.Present("conv"), "the last process left something behind")
 }

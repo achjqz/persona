@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"io"
 	"log"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -227,12 +229,12 @@ func newFakeCodexNaming(t *testing.T, n *Node, cwd string, link agentexec.CodexL
 	p := procNow{ProcessStart: agentexec.ProcessStart{Agent: "codex", Launcher: "cx_test", Cwd: cwd, Stdin: &frameSink{WriteCloser: inW}, Born: time.Now(), LastActive: time.Now()}}.proc(started...)
 	n.bindOwner(p)
 	link.Key = "proc-test"
-	c, _ := n.newCodexConn(p, link, nameGates)
+	c := nodeassistant.NewCodexConn(p, link, nameGates)
 	f := &fakeAppServer{t: t, out: outW, replies: map[string]agentexec.CodexMessage{}, results: map[string]any{"mcpServerStatus/list": json.RawMessage(`{"data":[{"name":"persona","tools":{"kb_search":1,"kb_get":1,"decisions_query":1}}]}`)},
 		waiting: map[string]chan agentexec.CodexMessage{}, ended: make(chan struct{})}
 	go f.serve(inR)
-	go n.readCodex(c, outR)
-	t.Cleanup(func() { _ = inW.Close(); _ = outW.Close(); <-f.ended; forgetCodexLedger(c) })
+	go n.readAssistant(p, outR)
+	t.Cleanup(func() { _ = inW.Close(); _ = outW.Close(); <-f.ended })
 	return p, c, f
 }
 
@@ -1532,4 +1534,44 @@ func interruptAssistantEntry(n *Node, id string) error {
 	raw, _ := json.Marshal(map[string]any{"session_id": id})
 	_, err := n.handle(context.Background(), "session.interrupt", raw)
 	return err
+}
+
+// readAssistant has p, started on n, print what r holds, and returns once it is read.
+func (n *Node) readAssistant(p *nodeassistant.Process, r io.Reader) {
+	p.Read(n, r)
+}
+
+func (n *Node) spawnClaude(id, cwd, launcher string, resume, spare bool, options ...modelExecution) (*nodeassistant.Process, error) {
+	return n.startClaude(runtime.GOOS, id, cwd, launcher, resume, spare, spawnRound{}, options...)
+}
+
+func (n *Node) spawnCodex(cwd, launcher string, spare bool, mode string, options ...modelExecution) (*nodeassistant.Process, error) {
+	return n.spawnAssistantAppServer("codex", "", cwd, launcher, false, spare, mode, options...)
+}
+
+// failTurn has p's turn fail: its chain is sending the attempt that follows. p need not be its conversation's process now.
+func (n *Node) failTurn(p *nodeassistant.Process) *nodeassistant.Attempt {
+	owner := &n.processes
+	if owner.Session(p.ID()) != p {
+		owner = &nodeassistant.Owner{}
+		owner.Register(p.ID(), "", p)
+	}
+	failure := "API Error: 503 no eligible upstream account is currently available"
+	verdict := assistantrecovery.ClassifyFailure(true, true, false, false, true, false, "", failure, "", time.Time{}, time.Now(), 0, nil)
+	attempt, _ := n.recoveries().Next(owner, p, nil, nodeassistant.NewFailure(failure, nil), verdict)
+	return attempt
+}
+
+// retried has p's turn fail and go out once more on its model, and then fail and go on to each of models in turn.
+func (n *Node) retried(p *nodeassistant.Process, models ...string) *nodeassistant.Recovery {
+	attempt := n.failTurn(p)
+	for _, model := range models {
+		attempt.Sent()
+		attempt.Ended()
+		attempt = n.failTurn(p)
+		attempt.Switch(&n.processes, proto.LauncherModels{Models: []proto.AgentModel{{ID: model}}}, assistantrecovery.Fit{})
+	}
+	attempt.Sent()
+	attempt.Ended()
+	return attempt.Recovery()
 }

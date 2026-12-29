@@ -3,7 +3,6 @@
 package node
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -15,11 +14,6 @@ import (
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 )
-
-// codexHandoverTestStdin records what a conversation wrote to its app-server.
-type codexHandoverTestStdin struct{ bytes.Buffer }
-
-func (*codexHandoverTestStdin) Close() error { return nil }
 
 func TestCodexRuntimesRegistered(t *testing.T) {
 	rt, ok := runnerRuntimes[runnerRuntimeCodex].(codexRunner)
@@ -34,58 +28,30 @@ func TestCodexRuntimesRegistered(t *testing.T) {
 	}
 }
 
-func TestCodexProtocolLedgerSettlesOnlyWrittenAnswers(t *testing.T) {
-	stdin := &codexHandoverTestStdin{}
-	p := testProc(agentexec.ProcessStart{Agent: "codex", Stdin: stdin})
-	c, l := (&Node{}).newCodexConn(p, agentexec.CodexLink{}, nil)
-	defer forgetCodexLedger(c)
-	if codexLedgerOf(c) != l {
-		t.Fatal("the ledger is not kept for its connection")
-	}
-	expires := time.Now().Add(time.Hour).UTC()
-	l.asked(codexPendingAsk{ID: json.RawMessage(`"b"`), Method: "item/commandExecution/requestApproval", ExpiresAt: expires})
-	l.asked(codexPendingAsk{ID: json.RawMessage(`7`), Method: "item/fileChange/requestApproval", ExpiresAt: expires})
-
-	// A request of the node's own with the same id is not an answer.
-	if err := c.Send(map[string]any{"jsonrpc": "2.0", "id": 7, "method": "turn/start", "params": map[string]any{}}); err != nil {
-		t.Fatal(err)
-	}
-	if got := len(l.pending()); got != 2 {
-		t.Fatalf("pending after a request = %d, want 2", got)
-	}
-	c.Reply(json.RawMessage(`7`), map[string]any{"decision": "accept"})
-	pending := l.pending()
-	if len(pending) != 1 || string(pending[0].ID) != `"b"` || !pending[0].ExpiresAt.Equal(expires) {
-		t.Fatalf("pending after the answer = %+v, want only \"b\" with its expiry", pending)
-	}
-	if !strings.Contains(stdin.String(), `"result":{"decision":"accept"}`) {
-		t.Fatalf("the answer was not written: %q", stdin.String())
-	}
-	c.ReplyError(json.RawMessage(`"b"`), -32601, "refused")
-	if got := l.pending(); len(got) != 0 {
-		t.Fatalf("pending after the error answer = %+v, want none", got)
-	}
-}
-
 func TestCodexHandOffCarriesProtocolState(t *testing.T) {
 	stdin := &lineSink{}
 	p := testProcAt(agentexec.ProcessStart{ID: "0195aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee", Agent: "codex", Launcher: "codex", Cwd: "/work", Stdin: stdin}, agentexec.ProcessRun{Busy: true, Interrupted: true, Partial: "half an answer"}, modelExecution{}, func(p *nodeassistant.Process) {
 		p.WatchedOn(nodeassistant.NewRunner("proc-0123456789abcdef", runnerRuntimeCodex, nil), nil, false)
 	})
-	c, l := (&Node{}).newCodexConn(p, agentexec.CodexLink{Key: "proc-0123456789abcdef", MemDir: "/mem", Files: map[string][]string{"item-1": {"a.go"}}, Thread: "thread-1", Turn: "turn-2",
+	c := nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "proc-0123456789abcdef", MemDir: "/mem", Files: map[string][]string{"item-1": {"a.go"}}, Thread: "thread-1", Turn: "turn-2",
 		EndedTurn: "turn-1", NextID: 7, ServiceTier: "fast", ResumeHome: "/codex-home", ResumeThread: "thread-1"}, nil)
 	for range 2 { // two requests of the node's own are not answered yet
 		go func() { _ = c.Call(t.Context(), "thread/read", nil, nil) }()
 	}
 	waitFor(t, "both requests to go out", func() bool { return strings.Count(stdin.String(), "\n") == 2 })
 	expires := time.Now().Add(10 * time.Minute).UTC().Truncate(time.Second)
-	l.asked(codexPendingAsk{ID: json.RawMessage(`12`), Method: "item/fileChange/requestApproval", Params: json.RawMessage(`{"itemId":"item-1"}`), ExpiresAt: expires})
+	c.AskAgain(agentexec.CodexAsk{ID: agentexec.CodexRequestID(`12`), Method: "item/fileChange/requestApproval", Params: agentexec.CodexPayload(`{"itemId":"item-1"}`), ExpiresAt: expires},
+		func(context.Context) {}, func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+	t.Cleanup(c.Exited)
 
 	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff("", p, 41, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if codexLedgerOf(c) != nil {
+	if len(c.Unanswered()) != 0 {
 		t.Fatal("the ledger stays with a handed-over connection")
 	}
 	var h codexHandover
@@ -118,7 +84,7 @@ func TestCodexHandOffRefusesAConversationWithoutAThread(t *testing.T) {
 	started := func(id string) *nodeassistant.Process {
 		return testProc(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "codex"}, func(p *nodeassistant.Process) {
 			p.WatchedOn(nodeassistant.NewRunner("proc-0123456789abcdef", runnerRuntimeCodex, nil), nil, false)
-			nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "proc-0123456789abcdef"}, nil, nil, nil)
+			nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "proc-0123456789abcdef"}, nil)
 		})
 	}
 	p := started("")

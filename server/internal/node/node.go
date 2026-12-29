@@ -47,7 +47,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
-	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
@@ -479,10 +478,6 @@ type Node struct {
 	pendingIxSessions atomic.Pointer[map[string]bool]
 	// adoptedFailures: failures a handover carried here, resumed once this connection's session state is loaded.
 	adoptedFailures []adoptedFailure
-	// fallbacks: each conversation's last model switch that answered, and the hold on it (assistant_fallback_hold.go).
-	fallbacks map[string]*assistantFallback
-	// unavailable: launcher + "\x00" + model a recovery found the gateway does not serve, and until when it is skipped.
-	unavailable map[string]time.Time
 	// recoveryMarks: the client-visible, node-owned record of each protected conversation's model recovery (#7824).
 	// The durable copy lives in session state (state.put); this map is the working one and its hydration source.
 	recoveryMarks map[string]*proto.ModelRecovery
@@ -627,19 +622,19 @@ type Node struct {
 // a bare n.<field> selector. Lock discipline is unchanged (n.mu or the field's
 // own mutex); test-pinned assistant fields stay on Node.
 type assistantState struct {
-	cacheWarm            *nodeassistant.WarmPool                             // warm launcher cache pool (assistant_cache_keepalive.go)
-	skillImports         assistantskills.Importer                            // native skill-directory importer
-	compactDoneSnapshots map[string]compactDoneSnapshot                      // Compaction=Done rows for conversations with no live process or transcript (#24951), guarded by mu
-	assistantCategories  map[string]agentexec.CategoriesState                // session id -> last manager-attested categories
-	roundForks           map[string]string                                   // forked supervision round id -> base supervisor id
-	recovery             *assistantrecovery.Registry[*assistantTurnRecovery] // bounded model-failure table, shared by generations/keeper
-	recoveryClosed       bool                                                // the ending Node halted recovery attempts
-	recoveryPersistMu    sync.Mutex                                          // serializes recovery-marker snapshot with state update
-	profileSeedMu        sync.Mutex                                          // orders assistant profile hook-seed across starts
-	assistantSkillsMu    sync.Mutex                                          // native skill dirs/instructions across concurrent prepares
-	resumeSignIn         resumeSignInCache                                   // launcher sign-in per profile for resume
-	ctxOpenTodoIndex     map[string]string                                   // last raw Todo index across compaction (baseline only)
-	ctxTools             map[string][]string                                 // tools the assistant process last started with
+	cacheWarm            *nodeassistant.WarmPool              // warm launcher cache pool (assistant_cache_keepalive.go)
+	skillImports         assistantskills.Importer             // native skill-directory importer
+	compactDoneSnapshots map[string]compactDoneSnapshot       // Compaction=Done rows for conversations with no live process or transcript (#24951), guarded by mu
+	assistantCategories  map[string]agentexec.CategoriesState // session id -> last manager-attested categories
+	roundForks           map[string]string                    // forked supervision round id -> base supervisor id
+	recoveries           *nodeassistant.Recoveries            // shared by generations/keeper
+	recoveryClosed       bool                                 // the ending Node halted recovery attempts
+	recoveryPersistMu    sync.Mutex                           // serializes recovery-marker snapshot with state update
+	profileSeedMu        sync.Mutex                           // orders assistant profile hook-seed across starts
+	assistantSkillsMu    sync.Mutex                           // native skill dirs/instructions across concurrent prepares
+	resumeSignIn         resumeSignInCache                    // launcher sign-in per profile for resume
+	ctxOpenTodoIndex     map[string]string                    // last raw Todo index across compaction (baseline only)
+	ctxTools             map[string][]string                  // tools the assistant process last started with
 }
 
 // activeAskTable returns the process-long ask table for a resident Node, or the

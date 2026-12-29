@@ -27,7 +27,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 
 	n.mu.Lock()
 	p := n.processes.Session(id)
-	_, recovering := n.recoveryReg().Get(id)
+	recovering := n.recoveries().Of(id) != nil
 	n.mu.Unlock()
 	if recovering {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
@@ -115,7 +115,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 		if execution.Effort != "" && validModesFor("codex", "", execution.Effort) != nil {
 			execution.Effort = ""
 		}
-		spawned, err := n.spawnCodexWithMode(id, st.Cwd, launcher, true, false, n.codexPermissionMode(id), execution)
+		spawned, err := n.spawnAssistantAppServer("codex", id, st.Cwd, launcher, true, false, n.codexPermissionMode(id), execution)
 		if err != nil {
 			return nil, rewindError(rewindFailed, "Could not resume the Codex assistant to rewind: %v", err)
 		}

@@ -492,7 +492,7 @@ func checkTaskOwner(t *testing.T, tb rapid.TB, w codexapptest.TaskOwner, steps [
 			p := testProc(agentexec.ProcessStart{ID: testThread, Agent: map[bool]string{true: "codex", false: "claude"}[w.Codex], Stdin: &frameSink{}})
 			if w.Codex {
 				node().bindOwner(p)
-				nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: fmt.Sprint("codex-", len(procs)), Thread: testThread}, nil, nil, nil)
+				nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: fmt.Sprint("codex-", len(procs)), Thread: testThread}, nil)
 				redirectFrames(p, func(request []byte) error {
 					var m agentexec.CodexMessage
 					if json.Unmarshal(request, &m) != nil || len(answers) == 0 {
@@ -736,8 +736,7 @@ func TestCodexRecoveryRechecksInventoryAtDetach(t *testing.T) {
 			hub.mu.Lock()
 			hub.onContext = func(context.Context) { once.Do(func() { close(preflight) }) }
 			hub.mu.Unlock()
-			recovery := &assistantTurnRecovery{}
-			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{p.ID(): recovery})
+			recovery := n.retried(p)
 			unlock := n.assistantExec().Life().Take(p.ID())
 			var releaseOnce sync.Once
 			release := func() { releaseOnce.Do(unlock) }

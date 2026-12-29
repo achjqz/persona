@@ -29,36 +29,17 @@ func stubHandoverRecovery(t *testing.T, nodes ...*Node) {
 	})
 }
 
-func waitHandoverRecovery(t *testing.T, n *Node, retired ...*assistantTurnRecovery) {
+func waitHandoverRecovery(t *testing.T, n *Node) {
 	t.Helper()
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	for {
-		// done is guarded by the shared Registry mutex, not n.mu: the clearing
-		// worker may be another generation, so read the channels under reg.mu.
-		n.mu.Lock()
-		reg := n.recoveryReg()
-		n.mu.Unlock()
-		reg.Lock()
-		var workers []chan struct{}
-		for _, r := range reg.Table() {
-			if r.done != nil {
-				workers = append(workers, r.done)
-			}
-		}
-		for _, r := range retired {
-			if r.done != nil {
-				workers = append(workers, r.done)
-			}
-		}
-		reg.Unlock()
-		if len(workers) == 0 {
-			return
-		}
-		for _, done := range workers {
+	n.mu.Lock()
+	recoveries := n.recoveries()
+	n.mu.Unlock()
+	late := time.After(2 * time.Second)
+	for id := range recoveries.Standing() {
+		for done, _ := recoveries.Sending(id); done != nil; done, _ = recoveries.Sending(id) {
 			select {
 			case <-done:
-			case <-timer.C:
+			case <-late:
 				t.Fatal("handover recovery worker did not finish before fixture teardown")
 			}
 		}
@@ -77,7 +58,7 @@ func TestAssistantCarriedFailureWithoutFallbackEndsTurn(t *testing.T) {
 			})
 			stubHandoverRecovery(t, a, b)
 			p.MessageStarted(0, "primary-model", true)
-			a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}, proc: p}})
+			a.retried(p)
 			assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 				if name == "catalog unavailable" {
 					return proto.LauncherModels{}, errors.New("synthetic catalog unavailable")
@@ -95,11 +76,10 @@ func TestAssistantCarriedFailureWithoutFallbackEndsTurn(t *testing.T) {
 			if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
 				t.Fatalf("the live conversation was not adopted: %+v", adopted)
 			}
-			r := b.recoveryReg().Lookup(id)
 			b.resumeAdoptedFailures(true)
-			waitHandoverRecovery(t, b, r)
+			waitHandoverRecovery(t, b)
 			b.mu.Lock()
-			recovery, current := b.recoveryReg().Lookup(id), b.processes.Session(id)
+			recovery, current := b.recoveries().Of(id), b.processes.Session(id)
 			b.mu.Unlock()
 			busy := nowOf(p).Busy
 			if recovery != nil || busy {
@@ -141,7 +121,7 @@ func TestAssistantRecoveryCrossGenerationRace(t *testing.T) {
 	burst(1, func() { _ = k.adopt(b) })
 	burst(8, func() {
 		for range 200 {
-			_ = b.recoveryReg().Lookup(id)
+			_ = b.recoveries().Of(id)
 		}
 	})
 	done := make(chan struct{})
@@ -151,7 +131,7 @@ func TestAssistantRecoveryCrossGenerationRace(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("concurrent gap claim/adopt/readopt deadlocked on the recovery locks")
 	}
-	if b.recoveryReg().Lookup(id) == nil {
+	if b.recoveries().Of(id) == nil {
 		t.Fatal("the cross-generation recovery chain was lost during the concurrent handover")
 	}
 	close(release)
@@ -189,7 +169,7 @@ func TestAssistantRecoveryForwardsGapFailureAfterAdoptionOwnerChange(t *testing.
 	}
 	waitFor(t, "recovery clears its row and busy", func() bool {
 		b.mu.Lock()
-		gone := b.recoveryReg().Lookup(id) == nil
+		gone := b.recoveries().Of(id) == nil
 		b.mu.Unlock()
 		return gone && !p.Turning()
 	})
@@ -206,14 +186,15 @@ func TestAssistantKeepDiscardsRecoveryWithTheProcess(t *testing.T) {
 		p := fakeAssistantProc(id, pid, "", false, false)
 		p.HoldTurn()
 		a.processes.Register(id, "", p)
-		k.recovery.Set(id, &assistantTurnRecovery{proc: p})
+		a.retried(p)
 		a.handOverAssistants()
 		return k, a, b, p
 	}
 	t.Run("forget before adoption", func(t *testing.T) {
 		_, a, b, p := env(5101)
-		a.detachReaped(p, id, "", nil) // the exit the moment Wait returns
-		if b.recoveryReg().Lookup(id) != nil {
+		p.WaitedFor() // the exit the moment Wait returns
+		a.detachReaped(p)
+		if b.recoveries().Of(id) != nil {
 			t.Fatal("forget left the dead process's recovery row for the next generation")
 		}
 	})
@@ -224,7 +205,7 @@ func TestAssistantKeepDiscardsRecoveryWithTheProcess(t *testing.T) {
 		if kept := k.adopt(b); len(kept) != 0 {
 			t.Fatalf("an exited process was adopted: %d", len(kept))
 		}
-		if b.recoveryReg().Lookup(id) != nil || b.processes.Session(id) != nil || k.sessions.Present(id) {
+		if b.recoveries().Of(id) != nil || b.processes.Session(id) != nil || k.sessions.Present(id) {
 			t.Fatal("the !installed discard left the recovery row or the process in a table")
 		}
 	})
@@ -234,7 +215,7 @@ func TestAssistantKeepDiscardsRecoveryWithTheProcess(t *testing.T) {
 		if kept := k.adopt(b); len(kept) != 0 {
 			t.Fatalf("a reaped process was adopted: %d", len(kept))
 		}
-		if b.recoveryReg().Lookup(id) != nil || k.sessions.Present(id) {
+		if b.recoveries().Of(id) != nil || k.sessions.Present(id) {
 			t.Fatal("the pre-install discard left the recovery row or keeper entry")
 		}
 	})
@@ -242,10 +223,11 @@ func TestAssistantKeepDiscardsRecoveryWithTheProcess(t *testing.T) {
 		k := newAssistantKeeper()
 		old, next := fakeAssistantProc(id, 5103, "", false, false), fakeAssistantProc(id, 5104, "", false, false)
 		k.sessions.Set(id, old)
-		row := &assistantTurnRecovery{proc: next}
-		k.recovery.Set(id, row)
+		n := assistantNode(t)
+		n.keeperState = k
+		row := n.retried(next)
 		k.forget(old, false)
-		if k.recovery.Lookup(id) != row {
+		if k.recoveries.Of(id) != row {
 			t.Fatal("forget removed the replacement's recovery row")
 		}
 	})

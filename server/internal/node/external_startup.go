@@ -2,11 +2,9 @@ package node
 
 import (
 	"context"
-	"os/exec"
 	"sync"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
-	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -80,45 +78,42 @@ func externalStartupOf(ctx context.Context) *externalStartup {
 	return s
 }
 
-// startExternalHosted launches an external adapter's command for conversation id in the stdio session host: the
-// runner that runner holds (prepared by the caller, as for every runner-hosted conversation) runs it, so the adapter
-// outlives this node process and a hot exit hands it over like any runner (runtime external:<adapter id>, adapter
-// state externalAdapterState). Until the conversation is live (finishExternalStartup), a cancelled startup kills it.
-func (n *Node) startExternalHosted(ctx context.Context, runner *nodeassistant.Runner, id, launcher string, cmd *exec.Cmd) error {
+// externalHosting is a start of an external adapter in the stdio session host: the runner the caller prepared, as for
+// every runner-hosted conversation, runs it, so the adapter outlives this node process and a hot exit hands it over like
+// any runner (runtime external:<adapter id>, adapter state externalAdapterState). Until the conversation is live
+// (finishExternalStartup), a cancelled startup kills it.
+type externalHosting struct {
+	target  externalAdapterTarget
+	startup *externalStartup // nil: nobody can cancel it
+}
+
+func (n *Node) hostExternal(ctx context.Context, runner *nodeassistant.Runner, id, launcher string) (*externalHosting, error) {
 	target, ok := n.external.lookup(launcher)
 	if !ok {
-		return nodeassistant.ExternalRefusal(ctx, "adapter_unavailable")
+		return nil, nodeassistant.ExternalRefusal(ctx, "adapter_unavailable")
 	}
 	runner.Hosts(externalRuntime(target.AdapterID))
 	runner.OnCleanup(func() { externalTargets.Delete(id) })
-	launch := func() error {
-		if err := runner.Start(ctx, noderunner.CommandSpec(cmd)); err != nil {
-			return err
-		}
-		externalTargets.Store(id, externalAdapterTarget{protocol: proto.ExternalAdapterProtocol, adapter: target.AdapterID,
-			target: target.ID, revision: target.Revision})
-		return nil
-	}
-	kill := func() { _ = runner.Signal(true) }
-	var err error
-	if startup := externalStartupOf(ctx); startup != nil {
-		err = startup.launch(launch, kill)
-	} else if ctx.Err() != nil {
-		err = ctx.Err()
-	} else {
-		err = launch()
-	}
-	return externalAdapterError(ctx, err)
+	return &externalHosting{externalAdapterTarget{protocol: proto.ExternalAdapterProtocol, adapter: target.AdapterID,
+		target: target.ID, revision: target.Revision}, externalStartupOf(ctx)}, ctx.Err()
 }
 
-// launch runs start under the startup's lock, so a cancellation racing it either prevents it or kills what it started.
-func (s *externalStartup) launch(start func() error, kill func()) error {
+func (h *externalHosting) launched(id string, r *nodeassistant.Runner) error {
+	if h.startup != nil {
+		if err := h.startup.launched(func() { _ = r.Signal(true) }); err != nil {
+			return err
+		}
+	}
+	externalTargets.Store(id, h.target)
+	return nil
+}
+
+// launched has a later cancellation kill what was started. One that came while it started kills it now.
+func (s *externalStartup) launched(kill func()) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ctx.Err(); err != nil {
-		return err
-	}
-	if err := start(); err != nil {
+		kill()
 		return err
 	}
 	s.kill = kill

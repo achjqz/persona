@@ -434,9 +434,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	if cacheProxy != nil && !rec.Visitor {
 		n.cacheWarmPool().Put(id, cacheProxy, rec.Launcher, rec.Model.Execution, n.executionFingerprint(rec.Launcher, modelExecution{}))
 	}
-	go p.WatchStderr(log.New(io.Discard, "", 0), runner.Stderr())
-	go n.readAssistant(p, runner.Stdout())
-	go n.watchClaudeExit(p, cmd, cacheProxy, func() {}, func() {}, releaseGates)
+	p.Watch(releaseGates)
 	return p, nil
 }
 

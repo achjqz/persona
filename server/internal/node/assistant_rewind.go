@@ -160,7 +160,7 @@ func (n *Node) rewindClaudeAssistant(ctx context.Context, id string, o rewindOpt
 
 	n.mu.Lock()
 	p := n.processes.Session(id)
-	_, recovering := n.recoveryReg().Get(id)
+	recovering := n.recoveries().Of(id) != nil
 	n.mu.Unlock()
 	if recovering {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")

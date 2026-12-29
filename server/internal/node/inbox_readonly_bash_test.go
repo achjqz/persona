@@ -163,7 +163,7 @@ func TestInboxLocalReadOnlyBashRuntimesAndNoAlwaysBash(t *testing.T) {
 		p := startedLike(f.n.processes.Session(testThread), func(s *procNow) { s.Agent = "codex" })
 		f.n.processes.Register(testThread, "", p)
 		f.n.bindOwner(p)
-		c := nodeassistant.NewCodexConn(p, agentexec.CodexLink{}, nil, nil, nil)
+		c := nodeassistant.NewCodexConn(p, agentexec.CodexLink{}, nil)
 
 		safeParams, _ := json.Marshal(map[string]any{
 			"itemId":  "item-1",

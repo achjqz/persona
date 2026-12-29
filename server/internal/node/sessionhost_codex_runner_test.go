@@ -98,8 +98,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 		t.Fatal(err)
 	}
 	waitWithin(t, 20*time.Second, "A asked the approval", func() bool {
-		l := codexLedgerOf(c)
-		return len(fhA.interactions()) == 1 && l != nil && len(l.pending()) == 1
+		return len(fhA.interactions()) == 1 && len(c.Unanswered()) == 1
 	})
 	askedA := fhA.interactions()[0]
 	_, turnA, _ := c.Turns()
@@ -189,7 +188,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 		_, turn, ended := q.Codex().Turns()
 		return ended == "turn-1" && turn == ""
 	})
-	if l := codexLedgerOf(q.Codex()); l == nil || len(l.pending()) != 0 {
+	if len(q.Codex().Unanswered()) != 0 {
 		t.Fatal("the answered approval is still pending on B")
 	}
 	handovertest.CheckCodexAnswers(t, wire, h.NextID, func() error { return q.Codex().Call(ctx, "persona/test/ping", map[string]any{}, nil) })

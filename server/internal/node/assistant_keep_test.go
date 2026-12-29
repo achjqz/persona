@@ -35,8 +35,11 @@ func keptProc(t *testing.T, n *Node, id, agent string, started ...func(*procNow)
 	}
 	p := procNow{ProcessStart: agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: agent, Cmd: cmd, Stdin: stdin, Born: time.Now()}}.proc(started...)
 	exitWatched(p)
-	p.Lives() // as spawnClaude does
-	go n.readAssistant(p, stdout)
+	n.bindOwner(p) // before anyone reads it, as a start does: bound later, it could come back from the connection that took it over
+	p.Lives()
+	if agent != "codex" { // its connection comes later (NewCodexConn), and nothing these cases ask of it is printed
+		go n.readAssistant(p, stdout)
+	}
 	go func() { _ = cmd.Wait(); p.Ended(); p.ExitHandled() }()
 	t.Cleanup(func() { p.Stop() })
 	n.processes.Register(id, "", p)
@@ -52,7 +55,7 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 	p := keptProc(t, a, id, "claude")
 	cx := keptProc(t, a, codexID, "codex")
 	a.bindOwner(cx)
-	nodeassistant.NewCodexConn(cx, agentexec.CodexLink{Key: "codex-key"}, nil, nil, nil)
+	nodeassistant.NewCodexConn(cx, agentexec.CodexLink{Key: "codex-key"}, nil)
 	a.processes.Register("", "codex-key", cx)
 	time.AfterFunc(50*time.Millisecond, a.execution().Held().Take(id)) // a message held for a rewind is on its way
 	a.handOverAssistants()
@@ -149,6 +152,13 @@ func w63Check(t *testing.T, ok bool, msg string) {
 	}
 }
 
+// followed: conversation id's chain ends with p, and is there until then.
+func followed(k *assistantKeeper, id string, p *nodeassistant.Process) bool {
+	had := k.recoveries.Of(id) != nil
+	k.recoveries.DropOf(id, p)
+	return had && k.recoveries.Of(id) == nil
+}
+
 // A same-id restart detaches the old process but keeps the recovery chain (same pointer, so its cancel/handover and
 // fallback-hold state survives) for the successor to rebind; a normal terminal retire still clears the exact chain (#33387 P1).
 func TestW63RestartDetachKeepsRecoveryChain(t *testing.T) {
@@ -158,19 +168,18 @@ func TestW63RestartDetachKeepsRecoveryChain(t *testing.T) {
 	p := testProc(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "claude"})
 	n.processes.Register(id, "", p)
 	k.registerSession(p)
-	r := &assistantTurnRecovery{proc: p, switched: true}
-	k.recovery.Set(id, r)
+	r := n.retried(p, "fallback-model")
 	w63Check(t, n.detachAssistantForRestart(p, nil, true), "restart detach refused the active process")
-	w63Check(t, k.recovery.Lookup(id) == r && !k.sessions.Has(id, p), "detach lost the chain or kept the authority")
+	w63Check(t, k.recoveries.Of(id) == r && !k.sessions.Has(id, p), "detach lost the chain or kept the authority")
 	q := testProc(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "claude"})
 	n.noteAssistantRecoveryProcess(withAssistantRecovery(context.Background(), r, true), q)
-	w63Check(t, r.proc == q && r.switched, "rebind did not move the retained chain to the successor")
+	w63Check(t, k.recoveries.Switched(id, r) && followed(k, id, q), "rebind did not move the retained chain to the successor")
 	p2 := testProc(agentexec.ProcessStart{ID: "w63-stop", Agent: "claude"})
 	n.processes.Register(p2.ID(), "", p2)
 	k.registerSession(p2)
-	k.recovery.Set(p2.ID(), &assistantTurnRecovery{proc: p2})
+	n.retried(p2)
 	n.retireAuthority(true, p2, false)
-	w63Check(t, k.recovery.Lookup(p2.ID()) == nil && !k.sessions.Has(p2.ID(), p2), "terminal retire did not clear the chain")
+	w63Check(t, k.recoveries.Of(p2.ID()) == nil && !k.sessions.Has(p2.ID(), p2), "terminal retire did not clear the chain")
 }
 
 // keep discarding a stopped-but-unreaped proc deletes exactly its own chain, so adoption never leaves the next Node
@@ -180,19 +189,18 @@ func TestW63KeepStoppedProcClearsExactRecovery(t *testing.T) {
 	n.keeperState = k
 	id := "w63-keep"
 	p := testProc(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "claude"})
+	n.retried(p)
 	p.Stop()
 	k.registerSession(p)
-	k.recovery.Set(id, &assistantTurnRecovery{proc: p})
 	stop := k.keep(n, map[string]*nodeassistant.Process{id: p})
-	w63Check(t, len(stop) == 1 && stop[0] == p && k.recovery.Lookup(id) == nil, "keep did not clear the stopped proc chain")
+	w63Check(t, len(stop) == 1 && stop[0] == p && k.recoveries.Of(id) == nil, "keep did not clear the stopped proc chain")
 	next := assistantNode(t)
 	next.keeperState = k
-	w63Check(t, len(k.adopt(next)) == 0 && next.recoveryReg().Lookup(id) == nil, "adopt left the new Node falsely recovering")
+	w63Check(t, len(k.adopt(next)) == 0 && next.recoveries().Of(id) == nil, "adopt left the new Node falsely recovering")
 	q := testProc(agentexec.ProcessStart{ID: agentexec.SessionID(id), Agent: "claude"})
-	r2 := &assistantTurnRecovery{proc: q}
-	k.recovery.Set(id, r2)
+	r2 := n.retried(q)
 	k.keep(n, map[string]*nodeassistant.Process{id: p})
-	w63Check(t, k.recovery.Lookup(id) == r2 && r2.proc == q, "stale discard deleted the replacement's rebound row")
+	w63Check(t, k.recoveries.Of(id) == r2 && followed(k, id, q), "stale discard deleted the replacement's rebound row")
 }
 
 // W6-3a (F6): a restored runner is born straight into the keyed view + authority; same-node adopt keeps one router generation, reconnect migrates and rebinds once.
@@ -201,7 +209,7 @@ func TestW63aDirectRestoreBirthAndAdoptIsStable(t *testing.T) {
 	k, n := newAssistantKeeper(), assistantNode(t)
 	n.keeperState = k
 	p := fakeAssistantProc(id, 5301, "", false, false)
-	nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil, nil, nil)
+	nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
 	n.publishSession(p)
 	w63Check(t, n.processes.Session(id) == p && n.processes.Provisional(key) == p && k.sessions.Has(id, p), "direct birth missed a table")
 	gen := k.router.Snapshot().Generation()
@@ -218,7 +226,7 @@ func TestW63aDirectRestoreDeadBeforeAdoptEvicted(t *testing.T) {
 	n.keeperState = k
 	p := fakeAssistantProc(id, 5302, "", false, false)
 	exitWatched(p)
-	nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil, nil, nil)
+	nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
 	n.publishSession(p)
 	exits(p)
 	w63Check(t, len(k.adopt(n)) == 0 && n.processes.Session(id) == nil && n.processes.Provisional(key) == nil && !k.sessions.Present(id), "dead direct proc leaked a table")
