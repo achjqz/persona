@@ -34,6 +34,7 @@ PACKAGES = {
     "PersonaClientInfo": {"path": "Packages/PersonaClientInfo"},
     "PersonaAppCore": {"path": "Packages/PersonaAppCore"},
     "PersonaSettings": {"path": "Packages/PersonaSettings"},
+    "PersonaAssistant": {"path": "Packages/PersonaAssistant"},
     "PersonaCore": {"path": "Packages/PersonaCore"},
     "PersonaTerminalVT": {"path": "Packages/PersonaTerminalVT"},
     "PersonaScreenKit": {"path": "Packages/PersonaScreenKit"},
@@ -95,6 +96,7 @@ DEPENDENCIES = {
         {"package": "PersonaClientInfo"},
         {"package": "PersonaAppCore"},
         {"package": "PersonaSettings"},
+        {"package": "PersonaAssistant"},
         {"target": "PersonaWidgets"},
         {"target": "PersonaNotify"},
         *({"package": name} for name in (
@@ -114,6 +116,7 @@ DEPENDENCIES = {
         {"package": "PersonaWire", "product": "PersonaExtensionWire"},
         {"package": "PersonaClientInfo"},
         {"package": "PersonaAppCore"},
+        {"package": "PersonaAssistant"},
         {"package": "PersonaModuleAPI"},
         {"package": "PersonaNavigationSchedules"},
         {"package": "PersonaIntegrations"},

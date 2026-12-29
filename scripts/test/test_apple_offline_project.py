@@ -117,6 +117,14 @@ class AppleOfflineProjectTests(unittest.TestCase):
                       if any(d.get('package') == 'PersonaSettings' for d in target.get('dependencies', []))}
             self.assertEqual(linked, hosts)
 
+    def test_assistant_logic_is_linked_only_by_its_hosts_and_tests(self):
+        for project, expected in ((self.base, {'Persona', 'PersonaVision', 'PersonaTests'}),
+                                  (self.result, {'Persona', 'PersonaTests'})):
+            self.assertEqual(project['packages']['PersonaAssistant'], {'path': 'Packages/PersonaAssistant'})
+            linked = {name for name, target in project['targets'].items()
+                      if any(dep.get('package') == 'PersonaAssistant' for dep in target.get('dependencies', []))}
+            self.assertEqual(linked, expected)
+
     def test_test_host_and_loader_are_canonical(self):
         tests = self.result['targets']['PersonaTests']
         self.assertEqual(tests, self.base['targets']['PersonaTests'])
