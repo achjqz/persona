@@ -117,6 +117,13 @@ class AppleOfflineProjectTests(unittest.TestCase):
                       if any(d.get('package') == 'PersonaSettings' for d in target.get('dependencies', []))}
             self.assertEqual(linked, hosts)
 
+    def test_only_composer_hosts_link_persona_chat(self):
+        for project, expected in ((self.base, {'Persona', 'PersonaVision'}), (self.result, {'Persona'})):
+            self.assertEqual(project['packages']['PersonaChat'], {'path': 'Packages/PersonaChat'})
+            consumers = {name for name, target in project['targets'].items()
+                         if any(d.get('package') == 'PersonaChat' for d in target.get('dependencies', []))}
+            self.assertEqual(consumers, expected)
+
     def test_test_host_and_loader_are_canonical(self):
         tests = self.result['targets']['PersonaTests']
         self.assertEqual(tests, self.base['targets']['PersonaTests'])
@@ -155,6 +162,8 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 'path', 'PersonaTests/TypeScaleTests.swift'),
             'test source excludes': lambda project: project['targets']['PersonaTests']['sources'][0]['excludes'].append(
                 'AboutVersion*'),
+            'chat host dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
+                {'package': 'PersonaChat'}),
             'host package dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
                 {'package': 'PersonaCore'}),
             'settings package dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
@@ -362,6 +371,8 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 '/* End PBXNativeTarget section */', 1)[0]
             targets = re.findall(r'/\* (Persona\w*|AboutVersion\w*) \*/ = \{\n\s*isa = PBXNativeTarget;', native)
             self.assertEqual(sorted(targets), ['Persona', 'PersonaNotify', 'PersonaTests', 'PersonaWidgets'])
+            self.assertNotIn('ComposerBannerCoordinator.swift', pbx)
+            self.assertNotIn('ComposerBannerCoordinatorTests.swift', pbx)
             copy = pbx.split('/* Begin PBXCopyFilesBuildPhase section */', 1)[1].split(
                 '/* End PBXCopyFilesBuildPhase section */', 1)[0]
             for required in ('PersonaWidgets', 'PersonaNotify'):
@@ -384,6 +395,10 @@ class AppleOfflineProjectTests(unittest.TestCase):
             project_json = subprocess.check_output(['plutil', '-convert', 'json', '-o', '-',
                                                     str(project / 'project.pbxproj')], text=True, timeout=30)
             objects = json.loads(project_json)['objects']
+            chat_hosts = sorted(obj['name'] for obj in objects.values() if obj['isa'] == 'PBXNativeTarget'
+                                for ref in obj.get('packageProductDependencies', [])
+                                if objects[ref].get('productName') == 'PersonaChat')
+            self.assertEqual(chat_hosts, ['Persona'])
             test_target = next(obj for obj in objects.values() if obj['isa'] == 'PBXNativeTarget'
                                and obj['name'] == 'PersonaTests')
             source_phase = next(objects[ref] for ref in test_target['buildPhases']
