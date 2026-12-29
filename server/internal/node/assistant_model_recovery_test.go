@@ -235,7 +235,7 @@ func TestDefaultModelRecoveryReturnsAfterProbe(t *testing.T) {
 			if s.ModelFallback == nil || s.ModelFallback.OriginalModel != "default" || !s.ModelFallback.RecoveryReturning {
 				t.Fatalf("an empty default's returning line would be hidden: %+v", s.ModelFallback)
 			}
-			n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+			n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 			asked := modelExecution{Model: requested, IsMain: true}
 			execution, expired := n.heldFallbackWithExpiry(id, "claude", asked)
 			execution = n.applyModelRecoveryReturn(context.Background(), id, asked.Model, execution, expired)
@@ -495,7 +495,7 @@ func TestRecoveryHoldExpiryKeepsStickyFallback(t *testing.T) {
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonQuota})
 	n.recoveryMarks = nil // reconnect-shaped: the marker exists only in session state
 	n.processes.Hold(id, "claude", modelswitch.Execution{Model: "primary-model"}, modelswitch.Execution{Model: "fallback-model"}, nil, time.Now().Add(-nodeassistant.HoldDuration-time.Minute))
-	n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+	n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 	p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude"}, agentexec.ProcessRun{}, modelExecution{Model: "primary-model"})
 	n.processes.Register(id, "", p)
 	sentinel := errors.New("stop after assistantSend chooses the configured model")
@@ -623,7 +623,7 @@ func TestRecoveryConfirmedReturnReleasesFallbackThroughAssistantSend(t *testing.
 				at = at.Add(-nodeassistant.HoldDuration - time.Minute)
 			}
 			n.processes.Hold(id, "claude", modelswitch.Execution{Model: "primary-model"}, modelswitch.Execution{Model: "fallback-model"}, nil, at)
-			n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+			n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 			var probes atomic.Int32
 			assistantModelProbe = func(_ context.Context, _ *Node, _, model string) bool {
 				if model != "primary-model" {
@@ -755,9 +755,9 @@ func TestClearAssistantRecoveryReleasesWithoutDeadlock(t *testing.T) {
 		t.Fatal("the released marker is still persisted")
 	}
 	from, sticky := n.processes.Refused(id, "claude", modelswitch.Execution{Model: "primary-model"})
-	_, other := n.processes.Refused(id, "claude", modelswitch.Execution{Model: "fallback-model"})
-	if !sticky || from.Model != "primary-model" || other {
-		t.Fatalf("the configured-model answer lost its from→from sticky hold: from %q, sticky %v, on the fallback %v", from.Model, sticky, other)
+	to, _, held := n.processes.Held(id, "claude", modelswitch.Execution{Model: "primary-model"}).Execution()
+	if _, other := n.processes.Refused(id, "claude", modelswitch.Execution{Model: "fallback-model"}); !sticky || from.Model != "primary-model" || other || !held || to.Model != "primary-model" {
+		t.Fatalf("the configured-model answer lost its from→from sticky hold: from %q, sticky %v, on the fallback %v, to %q, held %v", from.Model, sticky, other, to.Model, held)
 	}
 }
 
@@ -766,7 +766,7 @@ func TestClearAssistantRecoveryAcceptsLauncherDefault(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	n, _ := recoveryTestNode(t, id, true, false)
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "", ProbeFrom: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonServer})
-	n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+	n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 	p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude"}, agentexec.ProcessRun{}, modelExecution{Model: ""})
 	n.processes.Register(id, "", p)
 	n.retried(p, "fallback-model")
@@ -789,8 +789,9 @@ func TestClearAssistantRecoveryAcceptsLauncherDefault(t *testing.T) {
 	if n.processes.Unavailable("claude", "primary-model", "") {
 		t.Fatal("the concrete default's unavailable record was not released")
 	}
-	if from, sticky := n.processes.Refused(id, "claude", modelswitch.Execution{}); !sticky || from.Model != "" {
-		t.Fatalf("the default answer did not preserve its sticky hold: from %q, sticky %v", from.Model, sticky)
+	from, sticky := n.processes.Refused(id, "claude", modelswitch.Execution{})
+	if to, _, held := n.processes.Held(id, "claude", modelswitch.Execution{}).Execution(); !sticky || from.Model != "" || !held || to.Model != "" {
+		t.Fatalf("the default answer did not preserve its sticky hold: from %q, sticky %v, to %q, held %v", from.Model, sticky, to.Model, held)
 	}
 }
 
@@ -851,7 +852,7 @@ func TestProtectedClaudeQuotaClassificationRetainsResetWait(t *testing.T) {
 func TestProtectedSendWithoutLegacyRecoveryKeepsSharedAvailability(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	n, _ := recoveryTestNode(t, id, true, false)
-	n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+	n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 	sentinel := errors.New("configured model selected")
 	probeKey := n.home + "\x00claude\x00primary-model"
 	modelProbeCache.Lock()

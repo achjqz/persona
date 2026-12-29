@@ -58,7 +58,7 @@ func TestAConversationStaysOnTheModelThatAnswered(t *testing.T) {
 				o.RouteUnavailable(id, "claude", "fallback", "", time.Now())
 				drop(id)
 			case 4:
-				o.ModelUnavailable("claude", "primary", time.Now())
+				o.ModelUnavailable("claude", time.Now(), "primary")
 				back = false
 			case 5:
 				o.ServedAgain(id, "claude", "primary", &proto.ModelRecovery{From: "primary", To: "fallback"})

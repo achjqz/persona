@@ -4388,7 +4388,7 @@ singletons, the first two and `live` in `node/assistant` beside the `Runner` and
 Resident/Node and keep only genuinely process-scope, pre-construction tables as globals." Never add a second binding or a
 parallel state machine for the same table; the hot-upgrade handover has exactly one authority per row.
 
-Lock order across the generations is `Node.mu -> assistantKeeper.mu -> assistant.Recoveries.mu -> assistant.Owner.mu`, with
+Lock order across the generations is `Node.mu -> assistant.Resident.mu -> assistant.Recoveries.mu -> assistant.Owner.mu`, with
 `Output.Order.mu -> Node.mu`, `Node.mu -> state.mu` and `titleMu -> switchShare.mu` elsewhere. The cross-generation
 recovery chain (`assistant.Recovery`) is guarded by the shared `Recoveries.mu`, **not** by the `Node.mu` of the generation
 that spawned the worker: after an upgrade the adopted Node `b` can end the attempt while the old Node `a`'s handover waits

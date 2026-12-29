@@ -179,9 +179,8 @@ type assistantCodexStart struct {
 	proc                *atomic.Pointer[nodeassistant.Process] // whose record its runner's end removes (codexRunnerRetire)
 }
 
-func (s assistantCodexStart) Launched(string, *nodeassistant.Runner) error {
+func (s assistantCodexStart) Launched(string, *nodeassistant.Runner) {
 	s.timing.Mark("codex_runner_started", true)
-	return nil
 }
 
 func (s assistantCodexStart) Installed(p *nodeassistant.Process) {
@@ -189,7 +188,7 @@ func (s assistantCodexStart) Installed(p *nodeassistant.Process) {
 	s.n.mu.Lock()
 	s.n.processes.Register("", p.Codex().StartedWith().Key, p)
 	s.n.mu.Unlock()
-	s.n.bindOwner(p)
+	s.n.seat().Connects(p)
 	p.Lives()
 }
 

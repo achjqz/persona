@@ -227,7 +227,7 @@ func newFakeCodexNaming(t *testing.T, n *Node, cwd string, link agentexec.CodexL
 	inR, inW := io.Pipe()   // node → app-server
 	outR, outW := io.Pipe() // app-server → node
 	p := procNow{ProcessStart: agentexec.ProcessStart{Agent: "codex", Launcher: "cx_test", Cwd: cwd, Stdin: &frameSink{WriteCloser: inW}, Born: time.Now(), LastActive: time.Now()}}.proc(started...)
-	n.bindOwner(p)
+	n.seat().Connects(p)
 	link.Key = "proc-test"
 	c := nodeassistant.NewCodexConn(p, link, nameGates)
 	f := &fakeAppServer{t: t, out: outW, replies: map[string]agentexec.CodexMessage{}, results: map[string]any{"mcpServerStatus/list": json.RawMessage(`{"data":[{"name":"persona","tools":{"kb_search":1,"kb_get":1,"decisions_query":1}}]}`)},
@@ -1574,4 +1574,25 @@ func (n *Node) retried(p *nodeassistant.Process, models ...string) *nodeassistan
 	attempt.Sent()
 	attempt.Ended()
 	return attempt.Recovery()
+}
+
+// residentOf has nodes be connections of one resident node, one after the other.
+func residentOf(nodes ...*Node) *residentShare {
+	k := newResidentShare()
+	for _, n := range nodes {
+		k.joins(n)
+	}
+	return k
+}
+
+// holder is the process the next connection finds for conversation id, nil for none.
+func (r *residentShare) holder(id string) *nodeassistant.Process {
+	return nodeassistant.NewSeat(r.kept, nil, &nodeassistant.Owner{}, nil).Holder(id)
+}
+
+// leaves hands n's conversations over at once, and returns the processes that cannot go on.
+func (n *Node) leaves() []*nodeassistant.Process {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.seat().HandOver()
 }

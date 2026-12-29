@@ -142,60 +142,26 @@ func (n *Node) existingGates() *gateProxy {
 	if n == nil {
 		return nil
 	}
-	if k := n.keeper(); k != nil {
-		k.mu.Lock()
-		p := k.gp
-		k.mu.Unlock()
-		return p
-	}
 	n.mu.Lock()
-	p := n.gp
-	n.mu.Unlock()
-	return p
+	defer n.mu.Unlock()
+	return n.gp
 }
 
 // gates is the gate proxy, made at its first use (it listens once a process needs it, open). A resident node has one
-// for the process (assistantKeeper): the conversations it keeps from one connection to the next keep their
+// for the process (residentShare): the conversations it keeps from one connection to the next keep their
 // addresses, and a call the next connection's Node lets through is the one they send. Otherwise it is the Node's.
 func (n *Node) gates() *gateProxy {
-	var p *gateProxy
-	if k := n.keeper(); k != nil {
-		k.mu.Lock()
-		if k.gp == nil {
-			k.gp = newGateProxy()
-		}
-		p = k.gp
-		k.mu.Unlock()
-	} else {
-		n.mu.Lock()
-		if n.gp == nil {
-			n.gp = newGateProxy()
-		}
-		p = n.gp
-		n.mu.Unlock()
+	n.mu.Lock()
+	if n.gp == nil {
+		n.gp = newGateProxy()
 	}
+	p := n.gp
+	n.mu.Unlock()
 	// Direct callers without Serve have no logical connection to bind the proxy.
 	if n.logical == nil && p.cur.Load() != n {
 		p.cur.Bind(n)
 	}
 	return p
-}
-
-// gateProxyIfInit returns the active gateProxy without lazily initializing one.
-func (n *Node) gateProxyIfInit() *gateProxy {
-	if n == nil {
-		return nil
-	}
-	if k := n.keeper(); k != nil {
-		k.mu.Lock()
-		gp := k.gp
-		k.mu.Unlock()
-		return gp
-	}
-	n.mu.Lock()
-	gp := n.gp
-	n.mu.Unlock()
-	return gp
 }
 
 // isSpaceSession reports whether the gate proxy already latched session as belonging to a space,
@@ -204,7 +170,7 @@ func (n *Node) isSpaceSession(session string) bool {
 	if session == "" {
 		return false
 	}
-	gp := n.gateProxyIfInit()
+	gp := n.existingGates()
 	return gp != nil && gp.spaceSession(session)
 }
 
@@ -218,7 +184,7 @@ func (n *Node) isRemoteSession(session string) bool {
 	if parent, _, ok := splitRuntimeChild(session); ok {
 		id = parent
 	}
-	if gp := n.gateProxyIfInit(); gp != nil && (gp.remoteSession(id) || (id != session && gp.remoteSession(session))) {
+	if gp := n.existingGates(); gp != nil && (gp.remoteSession(id) || (id != session && gp.remoteSession(session))) {
 		return true
 	}
 	if n.state != nil {

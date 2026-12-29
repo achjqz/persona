@@ -78,8 +78,9 @@ func (l *Launch) AsksLocal(wait time.Duration, dir, note string) *Launch {
 // StartEffects is what a start changes outside the process: who finds it, and its conversation's records. Each method is
 // one step and holds the locks it needs only while it runs.
 type StartEffects interface {
-	// Launched: r runs the process. A start that was cancelled meanwhile has r end it and is told so.
-	Launched(id string, r *Runner) error
+	// Launched: r runs the process. A start that was cancelled meanwhile has r end it; the process is read and cleaned up
+	// like any other, and whoever asked for it finds the start cancelled.
+	Launched(id string, r *Runner)
 	// Installed puts p where it is found: on its connection, among the live ones, and by its conversation or provisional
 	// key unless it is to be kept warm.
 	Installed(p *Process)
@@ -120,7 +121,8 @@ func (l *Launch) run(ctx context.Context, id string) error {
 	if err := l.runner.Start(ctx, noderunner.CommandSpec(l.start.Cmd)); err != nil {
 		return err
 	}
-	return l.effects.Launched(id, l.runner)
+	l.effects.Launched(id, l.runner)
+	return nil
 }
 
 // process is what the runner runs now, before anyone else has it.

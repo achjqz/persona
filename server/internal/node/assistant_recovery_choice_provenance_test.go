@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -54,6 +55,18 @@ func recoveryChoiceHeld(n *Node, from, to modelExecution) *nodeassistant.Recover
 	r := n.retried(second)
 	n.processes.Forget(recoveryChoiceProvenanceID, "", second)
 	return r
+}
+
+// recoveryChoiceAllTools begins p's chain with the resend that loads every tool: its model still has its one more try.
+func recoveryChoiceAllTools(n *Node, p *nodeassistant.Process) {
+	const refused = "API Error: 400 tools.3.defer_loading: Extra inputs are not permitted"
+	verdict := assistantrecovery.ClassifyFailure(true, false, false, false, false, false, "claude", refused, "", time.Time{}, time.Now(), 0, nil)
+	attempt, _ := n.recoveries().Next(&n.processes, p, nil, nodeassistant.NewFailure(refused, nil), verdict)
+	if !attempt.AllTools() {
+		panic("the refusal of tool search began no resend with every tool")
+	}
+	attempt.Sent()
+	attempt.Ended()
 }
 
 // recoveryChoiceClassify is the ordinary-send classification seam, before process selection or delivery.
@@ -293,8 +306,8 @@ func TestRecoveryChoiceProvenanceMatrix(t *testing.T) {
 	t.Run("unavailable evidence remains launcher scoped", func(t *testing.T) {
 		n, _ := recoveryTestNode(t, recoveryChoiceProvenanceID, true, false)
 		n.putModelRecovery(recoveryChoiceProvenanceID, recoveryChoiceRecord(n, false))
-		n.processes.ModelUnavailable("claude", "primary-model", now)
-		n.processes.ModelUnavailable("codex", "primary-model", now)
+		n.processes.ModelUnavailable("claude", now, "primary-model")
+		n.processes.ModelUnavailable("codex", now, "primary-model")
 		n.releaseModelRecovery(recoveryChoiceProvenanceID, "primary-model")
 		if n.processes.Unavailable("claude", "primary-model", "") {
 			t.Fatal("the recovered launcher's unavailable evidence was not released")
@@ -527,7 +540,7 @@ done
 		want         string
 		wantSameTurn bool
 	}{
-		{name: "older busy from first failure", execution: from, chain: func(*Node, *nodeassistant.Process) {}, want: "primary-model", wantSameTurn: true},
+		{name: "older busy from first failure", execution: from, chain: recoveryChoiceAllTools, want: "primary-model", wantSameTurn: true},
 		{name: "older busy from after its retry", execution: from, chain: func(n *Node, p *nodeassistant.Process) { n.retried(p) }, want: "fallback-model"},
 		{name: "older busy held to after its retry", execution: to, chain: func(n *Node, _ *nodeassistant.Process) { recoveryChoiceHeld(n, from, to) }, want: "last-model"},
 	} {
@@ -540,9 +553,7 @@ done
 			tc.chain(n, p)
 			n.processes.Register(recoveryChoiceProvenanceID, "", p)
 			p.HoldTurn()
-			if !tc.wantSameTurn { // a first failure while a hold is fresh goes to the next model at once
-				recoveryChoiceHold(n, from, to, now)
-			}
+			recoveryChoiceHold(n, from, to, now)
 			n.cancelAssistantRecovery(recoveryChoiceProvenanceID) // the ordinary newer send's takeover
 			newer := workerRecoveryChoiceExecution("primary-model", "low", "fp-newer")
 			newer = recoveryChoiceClassify(n, "claude", newer)

@@ -47,9 +47,12 @@ func TestCodexHandOffCarriesProtocolState(t *testing.T) {
 		})
 	t.Cleanup(c.Exited)
 
-	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff("", p, 41, nil)
+	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff("", p, 41)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if asks := `"asks":[{"id":12,"method":"item/fileChange/requestApproval","params":{"itemId":"item-1"},"expires_at":"` + expires.Format(time.RFC3339) + `"}]`; !strings.Contains(string(blob), asks) {
+		t.Fatalf("the unanswered request is not written as %s: %s", asks, blob)
 	}
 	if len(c.Unanswered()) != 0 {
 		t.Fatal("the ledger stays with a handed-over connection")
@@ -88,14 +91,14 @@ func TestCodexHandOffRefusesAConversationWithoutAThread(t *testing.T) {
 		})
 	}
 	p := started("")
-	if _, err := (codexRunner{agent: runnerRuntimeCodex}).handOff("", p, 0, nil); err == nil {
+	if _, err := (codexRunner{agent: runnerRuntimeCodex}).handOff("", p, 0); err == nil {
 		t.Fatal("a conversation without a session id was handed over")
 	}
 	p = started("0195aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee")
-	if _, err := (codexRunner{agent: runnerRuntimeCodex}).handOff("", p, 0, nil); err == nil {
+	if _, err := (codexRunner{agent: runnerRuntimeCodex}).handOff("", p, 0); err == nil {
 		t.Fatal("a conversation without a thread was handed over")
 	}
-	if _, err := (codexRunner{agent: traexAgent}).handOff("", p, 0, nil); err == nil {
+	if _, err := (codexRunner{agent: traexAgent}).handOff("", p, 0); err == nil {
 		t.Fatal("a Codex conversation was handed over as a TRAE CLI one")
 	}
 }

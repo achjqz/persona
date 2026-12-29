@@ -111,7 +111,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	if !ok {
 		t.Fatal("the runner was not handed over")
 	}
-	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff(dir, p, cursor, nil)
+	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff(dir, p, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func codexRunnerAcrossNodes(t *testing.T, extra int) {
 	if extra > 0 && !registeredAssistant(q) {
 		t.Fatal("restored reader exposed before registration")
 	}
-	if got := recordOf(q, 0, nil).ParentTextAt; got.IsZero() || !got.Equal(h.Proc.ParentTextAt) {
+	if got := recordOf(q, 0).ParentTextAt; got.IsZero() || !got.Equal(h.Proc.ParentTextAt) {
 		t.Fatalf("adopted parent text time %v, handed over %v", got, h.Proc.ParentTextAt)
 	}
 	if q.StartedWith().CodexRoutine != "job" || !q.NeedsRestartFor("workspace") || q.NeedsRestartFor("readonly") {
@@ -247,7 +247,7 @@ func TestCodexVisitorLimitsSurviveHandover(t *testing.T) {
 	if !ok {
 		t.Fatal("the runner was not handed over")
 	}
-	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff(dir, p, cursor, nil)
+	blob, err := codexRunner{agent: runnerRuntimeCodex}.handOff(dir, p, cursor)
 	if err != nil {
 		t.Fatal(err)
 	}

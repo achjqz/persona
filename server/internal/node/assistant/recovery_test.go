@@ -1,7 +1,9 @@
 package assistant
 
 import (
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -171,4 +173,56 @@ func TestAConversationHasOneChain(t *testing.T) {
 			sending.Ended()
 		}
 	})
+}
+
+// Many results at once: those of one conversation send one attempt and leave the rest to it, and conversations that begin
+// and end their chains meanwhile keep each their own. Run with -race.
+func TestResultsAtOnceSendOneAttemptPerConversation(t *testing.T) {
+	const others, rounds = 8, 200
+	var o Owner
+	rs := NewRecoveries()
+	shared := runningOn(&o, "shared", "a")
+	var sent, kept atomic.Int32
+	var left [others]*Recovery
+	var all sync.WaitGroup
+	fails := func(p *Process) (*Attempt, bool) {
+		return rs.Next(&o, p, nil, NewFailure(failedWords, nil), failedVerdict())
+	}
+	for range 16 {
+		all.Go(func() {
+			if a, held := fails(shared); a != nil {
+				sent.Add(1)
+			} else if held {
+				kept.Add(1)
+			}
+		})
+	}
+	for i := range others {
+		p := runningOn(&o, fmt.Sprint("conv-", i), "a")
+		all.Go(func() {
+			for range rounds {
+				a, _ := fails(p)
+				if a == nil || rs.Of(p.ID()) != a.Recovery() {
+					t.Errorf("%s: its failure began no chain of its own", p.ID())
+					return
+				}
+				a.Sent()
+				a.Ended()
+				if r, _ := rs.Drop(p.ID()); r != a.Recovery() {
+					t.Errorf("%s: another conversation's step took its chain", p.ID())
+				}
+			}
+			a, _ := fails(p)
+			left[i] = a.Recovery()
+		})
+	}
+	all.Wait()
+	if sent.Load() != 1 || kept.Load() != 15 {
+		t.Fatalf("16 results of one turn sent %d attempts and left %d to it", sent.Load(), kept.Load())
+	}
+	for i, r := range left {
+		if rs.Of(fmt.Sprint("conv-", i)) != r {
+			t.Fatalf("conv-%d lost its chain", i)
+		}
+	}
 }

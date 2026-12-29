@@ -607,29 +607,34 @@ func TestCodexBackgroundInventoryRequiresAnExplicitDataList(t *testing.T) {
 }
 
 func TestAssistantHandoverKeepsTheDeliveredRecoveryTurnWorking(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
-	p := keptProc(t, a, id, "claude", func(v *procNow) { v.Busy = true })
+	p := keptProc(t, a, id, "claude", func(v *procNow) {
+		v.Busy, v.Model, v.ReplyModel = true, modelExecution{Model: "primary-model"}, "resolved-primary"
+	})
 	r := a.retried(p)
 	a.handOverAssistants()
-	if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("the running recovery turn was not handed over: %+v", adopted)
 	}
-	if b.recoveries().Of(id) != r || !b.failTurn(p).Switches() {
+	if !nowOf(p).Busy {
+		t.Fatal("handover marked a delivered, still-running model turn idle")
+	}
+	p.MessageStarted(0, "primary-model", true) // the later answer does not name what the alias stands for
+	attempt := b.failTurn(p)
+	if b.recoveries().Of(id) != r || !attempt.Switches() {
 		t.Fatal("handover lost the recovery's per-model retry budget")
 	}
-	busy := nowOf(p).Busy
-	if !busy {
-		t.Fatal("handover marked a delivered, still-running model turn idle")
+	list := proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "resolved-primary"}, {ID: "fallback-model"}}}
+	if moved, ok := attempt.Switch(&b.processes, list, assistantrecovery.Fit{}); !ok || moved.To() != "fallback-model" {
+		t.Fatalf("after the handover the chain moved to %q, a model it had tried", moved.To())
 	}
 }
 
 func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) {
 		v.Launcher = "claude"
@@ -641,7 +646,7 @@ func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
 		t.Fatal("a result in the handover gap was published instead of queued")
 	}
 	selected := stubRecoveryModels(t, proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}}})
-	if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
 	select {
@@ -664,15 +669,14 @@ func TestAssistantHandoverResumesPendingFailureWithTheSameBudget(t *testing.T) {
 }
 
 func TestAssistantSuccessBeforeAdoptionDoesNotMigrateRecovery(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) { v.Busy = true })
 	a.retried(p)
 	a.handOverAssistants()
 	a.clearAssistantRecovery(p, true) // success is recorded, but the result handler has not cleared busy yet
-	if adopted := k.adopt(b); len(adopted) != 1 {
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
 	p.ReleaseTurn()
@@ -682,14 +686,13 @@ func TestAssistantSuccessBeforeAdoptionDoesNotMigrateRecovery(t *testing.T) {
 }
 
 func TestAssistantSuccessOnTheOldNodeClearsTheAdoptedRecovery(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) { v.Busy = true })
 	a.retried(p)
 	a.handOverAssistants()
-	if adopted := k.adopt(b); len(adopted) != 1 {
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
 	a.clearAssistantRecovery(p, true) // the result handler read the old owner before adoption
@@ -700,9 +703,8 @@ func TestAssistantSuccessOnTheOldNodeClearsTheAdoptedRecovery(t *testing.T) {
 }
 
 func TestAssistantResultOnTheOldNodeForwardsAfterAdoption(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) {
 		v.Launcher = "claude"
@@ -710,7 +712,7 @@ func TestAssistantResultOnTheOldNodeForwardsAfterAdoption(t *testing.T) {
 	})
 	a.retried(p)
 	a.handOverAssistants()
-	if adopted := k.adopt(b); len(adopted) != 1 {
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
 	selected := stubRecoveryModels(t, proto.LauncherModels{Models: []proto.AgentModel{{ID: "primary-model"}, {ID: "fallback-model"}}})
@@ -728,13 +730,11 @@ func TestAssistantResultOnTheOldNodeForwardsAfterAdoption(t *testing.T) {
 }
 
 func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) { v.Launcher = "claude"; v.Model = modelExecution{Model: "primary-model"} })
 	r := a.retried(p)
-	stubHandoverRecovery(t, a, b)
 	entered, release, handed := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var released atomic.Bool
 	releaseSend := func() {
@@ -744,7 +744,7 @@ func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 	}
 	t.Cleanup(releaseSend)
 	var spawned atomic.Int32
-	assistantRecoverySend = func(_ context.Context, n *Node, p *nodeassistant.Process, _, _ string, _ modelExecution) error {
+	attempts := stubHandoverRecovery(t, a, func(n *Node, p *nodeassistant.Process, _ modelExecution) error {
 		close(entered)
 		<-release // the connection starts handing over before this send enters assistantSend's session lock
 		defer n.execution().Writes().Take(p.ID())()
@@ -755,7 +755,7 @@ func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 			spawned.Add(1)
 		}
 		return nil
-	}
+	})
 	if !a.recoverAssistantResult(p, true, recoveryChoiceFailure(p)) {
 		t.Fatal("the failed turn did not enter recovery")
 	}
@@ -779,8 +779,8 @@ func TestAssistantRecoveryCannotRestartOnTheOldNodeAfterHandover(t *testing.T) {
 		t.Fatal("handover did not finish after the active send returned")
 	}
 	// Adoption clears the old recovery map. Join the sender first so it cannot hide an old-node restart.
-	waitHandoverRecovery(t, a)
-	if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
+	attempts.wait(t)
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("the live conversation was not handed over: %+v", adopted)
 	}
 	if spawned.Load() != 0 {
@@ -1006,13 +1006,16 @@ func TestAssistantAdoptedFailureEndsWhenItCannotResume(t *testing.T) {
 		{"state not loaded", false, false},
 		{"refused (a manual compaction)", true, true},
 	} {
-		n := assistantNode(t)
+		old, n := assistantNode(t), assistantNode(t)
+		residentOf(old, n)
 		p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude"}, agentexec.ProcessRun{Busy: true}, modelExecution{})
-		n.processes.Register(id, "", p)
+		old.publishSession(p)
+		old.handOverAssistants()
 		failure := nodeassistant.NewFailure("API Error: 503 no eligible upstream account is currently available", nil)
-		n.recoveries().Park(&n.processes, p, nil, failure, false)
-		n.adoptedFailures = []adoptedFailure{{p, n.recoveries().Of(id), &failure}}
-		if tc.manual { // it began once the failure was kept
+		if parked, _ := old.seat().Park(p, nil, failure, old.recoveries()); !parked || len(n.takeOverAssistants()) != 1 {
+			t.Fatalf("%s: the failure did not come with the conversation", tc.name)
+		}
+		if tc.manual {
 			p.CompactionAsked("", time.Now())
 		}
 		n.resumeAdoptedFailures(tc.loaded)
@@ -1116,9 +1119,8 @@ func TestAssistantInterruptCancelsBeforeWaiting(t *testing.T) {
 
 // A turn's first failure while the connection hands over is carried to the next one, not published as final (#3495).
 func TestAssistantFirstFailureInTheHandoverGapIsCarried(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude", func(v *procNow) {
 		v.Launcher = "claude"
@@ -1128,13 +1130,12 @@ func TestAssistantFirstFailureInTheHandoverGapIsCarried(t *testing.T) {
 	if !a.recoverAssistantResult(p, true, recoveryChoiceFailure(p)) {
 		t.Fatal("the first failure in the handover gap was published as final")
 	}
-	stubHandoverRecovery(t, a, b)
 	selected := make(chan string, 1)
-	assistantRecoverySend = func(_ context.Context, _ *Node, _ *nodeassistant.Process, _, _ string, execution modelExecution) error {
+	stubHandoverRecovery(t, a, func(_ *Node, _ *nodeassistant.Process, execution modelExecution) error {
 		selected <- execution.Model
 		return nil
-	}
-	if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
+	})
+	if adopted := b.takeOverAssistants(); len(adopted) != 1 || adopted[0] != p {
 		t.Fatalf("the live conversation was not adopted: %+v", adopted)
 	}
 	b.resumeAdoptedFailures(true)
@@ -1204,13 +1205,13 @@ func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	first := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude"}, agentexec.ProcessRun{}, modelExecution{}, answeredOn("claude-opus-5-5"))
 	n.processes.Register(id, "", first)
 	n.retried(first, "fable")
-	p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude"}, agentexec.ProcessRun{}, modelExecution{Model: "fable"})
+	p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude"}, agentexec.ProcessRun{}, modelExecution{Model: "fable"}, answeredOn("ccone/claude-fable-5-2"))
 	n.processes.Register(id, "", p)
 	if !n.recoverAssistantResult(p, true, missing, proto.TurnErrorUser, assistantRecordKind) {
 		t.Fatal("an unavailable fallback ended the recovery")
 	}
-	if m := <-got; m != "haiku" {
-		t.Fatalf("went on to %q, want haiku", m)
+	if m := <-got; m != "haiku" || !n.processes.Unavailable("claude", "fable", "") || !n.processes.Unavailable("claude", "ccone/claude-fable-5-2", "") {
+		t.Fatalf("went on to %q, want haiku, with both names of the model known to be unavailable", m)
 	}
 	// The next message's chain, from the configured model: after its same-model retry is spent, it must not offer fable again.
 	const other = "22222222-3333-4444-5555-666666666666"
@@ -1227,7 +1228,7 @@ func TestAssistantUnavailableFallbackIsRemembered(t *testing.T) {
 	}
 	// Once it expires the model is offered again.
 	n.processes.LeaveHolds()
-	n.processes.ModelUnavailable("claude", "fable", time.Now().Add(-assistantrecovery.UnavailableDuration-time.Minute))
+	n.processes.ModelUnavailable("claude", time.Now().Add(-assistantrecovery.UnavailableDuration-time.Minute), "fable")
 	used := map[string]bool{}
 	n.processes.PassOver("claude", used)
 	if len(used) != 0 {

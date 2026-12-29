@@ -12,10 +12,10 @@ import (
 // startSteps is what a start did outside the process.
 type startSteps struct{ launched, installed, opened int }
 
-func (s *startSteps) Launched(string, *Runner) error { s.launched++; return nil }
-func (s *startSteps) Installed(*Process)             { s.installed++ }
-func (s *startSteps) OpenThread(*Process) error      { s.opened++; return nil }
-func (s *startSteps) ThreadOpened(*Process)          { s.opened++ }
+func (s *startSteps) Launched(string, *Runner)  { s.launched++ }
+func (s *startSteps) Installed(*Process)        { s.installed++ }
+func (s *startSteps) OpenThread(*Process) error { s.opened++; return nil }
+func (s *startSteps) ThreadOpened(*Process)     { s.opened++ }
 
 // A runner that could not start its program ran nothing: nobody is told of a process, so nothing can end one that never
 // was, and the request stays without one.

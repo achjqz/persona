@@ -131,7 +131,7 @@ func TestLiveReplyHooksMeasureTTFT(t *testing.T) {
 func TestCodexNotificationStreamingMeasuresTTFT(t *testing.T) {
 	n := &Node{}
 	p := testProc(agentexec.ProcessStart{ID: "cx-1", Agent: "codex"})
-	n.bindOwner(p)
+	n.seat().Connects(p)
 	cx := nodeassistant.NewCodexConn(p, agentexec.CodexLink{Thread: "cx-1"}, nil)
 
 	n.ttft.arm("cx-1", time.Now().Add(-85*time.Millisecond), "turn-1")

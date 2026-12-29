@@ -160,16 +160,15 @@ func TestAssistantHoldStartsOnlyWhenTheSwitchAnswered(t *testing.T) {
 
 // A hub restart hands the holds to the next connection with the conversations.
 func TestAssistantHandoverKeepsTheFallbackHold(t *testing.T) {
-	k := newAssistantKeeper()
 	a, b := assistantNode(t), assistantNode(t)
-	a.keeperState, b.keeperState = k, k
+	residentOf(a, b)
 	const id = "11111111-2222-3333-4444-555555555555"
 	keptProc(t, a, id, "claude")
 	a.mu.Lock()
 	a.holdFallback(id, "claude", modelExecution{Model: "primary-model"}, modelExecution{Model: "fallback-model"})
 	a.mu.Unlock()
 	a.handOverAssistants()
-	k.adopt(b)
+	b.takeOverAssistants()
 	if got := b.heldFallback(id, "claude", modelExecution{Model: "primary-model"}); got.Model != "fallback-model" {
 		t.Fatalf("the hold was lost over the handover: %+v", got)
 	}

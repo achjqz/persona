@@ -91,7 +91,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 			Effort:                  st.ModelEffort,
 			UseEffort:               st.ModelFingerprint != "",
 			Fingerprint:             st.ModelFingerprint,
-			IsMain:                  st.IsMain || n.hasWriteLaunchKept(id), // a kept boundary: its main process left it
+			IsMain:                  st.IsMain || n.policy.HasLaunch(id), // a kept boundary: its main process left it
 			MainCompactWindow:       st.MainCompactWindow,
 			ConfigDir:               st.ConfigDir,
 			SupervisionInstructions: st.SupervisionInstructions,

@@ -88,7 +88,7 @@ func (closingProxy) Tripped() bool    { return false }
 // A process that exited while another took its conversation leaves the tables and the new answer alone; the last one clears its own.
 func TestReplacedProcessLeavesItsSuccessorAlone(t *testing.T) {
 	n, p, q := assistantNode(t), startedLike(fakeAssistantProc("conv", 1, "", false, false), func(v *procNow) { v.Cmd, v.Partial = &exec.Cmd{}, "old answer" }), startedLike(fakeAssistantProc("conv", 2, "", false, false), func(v *procNow) { v.Stdin, v.Partial = &stdinBuf{}, "new answer" })
-	n.keeperState = newAssistantKeeper()
+	k := residentOf(n)
 	p.WatchedOn(nil, closingProxy{closed: func() { // p's cleanup is still running
 		n.publishSession(q)
 		n.flushPartial(q)
@@ -99,7 +99,7 @@ func TestReplacedProcessLeavesItsSuccessorAlone(t *testing.T) {
 	n.flushPartial(p)
 	n.publishSession(p)
 	shown := n.execution().Output().Delta("conv")
-	w63Check(t, shown == "new answer" && n.processes.Session("conv") == q && n.keeperState.sessions.Has("conv", q), "the exited process took over: "+shown)
+	w63Check(t, shown == "new answer" && n.processes.Session("conv") == q && k.holder("conv") == q, "the exited process took over: "+shown)
 	p.Stop() // nothing of it runs
 	p.CompactionAsked("", time.Now())
 	n.exitErrors = map[string]assistantExitError{"conv": {text: "a later failure"}}
@@ -109,5 +109,5 @@ func TestReplacedProcessLeavesItsSuccessorAlone(t *testing.T) {
 	w63Check(t, st.Compaction.Running() && n.exitErrors["conv"].text != "", "the replaced process's late result ended its successor's compaction or cleared its error")
 	q.WaitedFor()
 	n.AssistantExited(q, nil)
-	w63Check(t, n.execution().Output().Delta("conv") == "" && !n.keeperState.sessions.Present("conv"), "the last process left something behind")
+	w63Check(t, n.execution().Output().Delta("conv") == "" && k.holder("conv") == nil, "the last process left something behind")
 }

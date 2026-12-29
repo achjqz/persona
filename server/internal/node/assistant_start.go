@@ -634,11 +634,10 @@ type assistantClaudeStart struct {
 	external                             *externalHosting // nil for no external adapter
 }
 
-func (s assistantClaudeStart) Launched(id string, r *nodeassistant.Runner) error {
-	if s.external == nil {
-		return nil
+func (s assistantClaudeStart) Launched(id string, r *nodeassistant.Runner) {
+	if s.external != nil {
+		s.external.launched(id, r)
 	}
-	return s.external.launched(id, r)
 }
 
 func (s assistantClaudeStart) Installed(p *nodeassistant.Process) {
@@ -646,7 +645,7 @@ func (s assistantClaudeStart) Installed(p *nodeassistant.Process) {
 	if !p.StartedWith().Visitor && !s.router {
 		p.KeepsWarm(n.cacheWarmPool(), n.executionFingerprint(launcher, modelExecution{}))
 	}
-	n.bindOwner(p)
+	n.seat().Connects(p)
 	p.Lives()
 	if s.spare {
 		return
@@ -670,7 +669,7 @@ func (n *Node) AssistantExited(p *nodeassistant.Process, waitErr error) {
 	id, _ := nodeassistant.ExitSnapshot(p) // "": its start says itself that it failed
 	owner, wasSpare, recovery := n.detachReaped(p)
 	p.CleanUp()
-	n.retireAuthority(true, p, false) // kept by a handover while its group was being swept
+	n.seat().Forget(p, false) // kept by a handover while its group was being swept
 	if wasSpare || id == "" {
 		return
 	}

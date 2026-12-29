@@ -95,7 +95,7 @@ func TestUpdateOwnedCodexReadsFreshThreadsTerminalsAndPendingActivity(t *testing
 	n := remoteTestNode(t)
 	f, c := connectRemoteFixture(t, n, t.TempDir(), "fixture", remoteRaw)
 	p := testProc(agentexec.ProcessStart{Agent: "codex", Cmd: &exec.Cmd{Process: &os.Process{Pid: 123}}, Stdin: &frameSink{}})
-	n.bindOwner(p)
+	n.seat().Connects(p)
 	own := nodeassistant.NewCodexConn(p, agentexec.CodexLink{Thread: remoteRaw, Turn: "active-turn"}, nil)
 	redirectFrames(p, func(frame []byte) error { // the fixture's app-server answers the process's requests too
 		var call agentexec.CodexMessage

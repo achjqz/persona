@@ -83,7 +83,7 @@ func TestRestoreModelHonorsLauncherDefaultRecovery(t *testing.T) {
 	n.paths[id] = path
 	n.putModelRecovery(id, &proto.ModelRecovery{From: "", ProbeFrom: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonServer})
 	n.holdFallback(id, "claude", modelExecution{Model: ""}, modelExecution{Model: "fallback-model"})
-	n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+	n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 	p := testProcAt(agentexec.ProcessStart{ID: id, Agent: "claude", Launcher: "claude", Stdin: &closeStub{}, Cmd: &exec.Cmd{}}, agentexec.ProcessRun{}, modelExecution{Model: "fallback-model"})
 	n.processes.Register(id, "", p)
 	out, err := n.restoreModel(context.Background(), id)

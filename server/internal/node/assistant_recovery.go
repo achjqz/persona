@@ -18,9 +18,6 @@ import (
 
 // recoveries is shared by every connection of a resident node and its keeper (#33387); callers hold n.mu.
 func (n *Node) recoveries() *nodeassistant.Recoveries {
-	if n.keeper() != nil && n.keeper().recoveries != nil {
-		return n.keeper().recoveries // set before the node serves
-	}
 	if n.assistantState.recoveries == nil {
 		n.assistantState.recoveries = nodeassistant.NewRecoveries() // hand-built node
 	}
@@ -204,20 +201,10 @@ func (n *Node) recoverAssistantResultFor(p *nodeassistant.Process, expected *nod
 		if assistantRecoveryGapGate != nil {
 			assistantRecoveryGapGate()
 		} // test seam: adopt runs in the owner-read/adoption-lock gap
-		// Publish a gap failure atomically with adopt's claim under the same k.mu -> recoveries order (#33387, W5-5).
-		keeper := n.keeper()
-		if keeper != nil {
-			keeper.mu.Lock()
-		}
-		// Recheck under k.mu: adopt binds the new owner there; forward instead of parking a failure its snapshot passed (#33387 W5-5b).
-		owner = ownerOf(p, n)
-		parked := owner == n && recoveries.Park(&n.processes, p, expected, failure, keeper != nil && keeper.sessions.Has(p.ID(), p))
-		if keeper != nil {
-			keeper.mu.Unlock()
-		}
+		parked, here := n.seat().Park(p, expected, failure, recoveries)
 		n.mu.Unlock()
-		if owner != n {
-			return owner.recoverAssistantResultFor(p, expected, failed, result, kinds...)
+		if !here { // the next connection took p over meanwhile
+			return ownerOf(p, n).recoverAssistantResultFor(p, expected, failed, result, kinds...)
 		}
 		if parked {
 			p.HoldTurn()
@@ -255,7 +242,7 @@ var assistantRecoveryModels = func(ctx context.Context, n *Node, launcher string
 // assistantRecoverySend is the ordinary assistantSend recovery path, replaceable by a deterministic process handoff test.
 var assistantRecoverySend func(context.Context, *Node, *nodeassistant.Process, string, string, modelExecution) error
 
-// assistantRecoveryGapGate is a test seam in the closed branch between the owner read and the adoption lock (#33387 W5-5b).
+// assistantRecoveryGapGate is a test seam once recoveries are closed: as a hand-over goes on, and before a result takes the adoption lock (#33387 W5-5b).
 var assistantRecoveryGapGate func()
 
 func init() {
@@ -394,12 +381,6 @@ func (n *Node) handleModelRouteFailureForced(p *nodeassistant.Process, result st
 	st, ok := n.state.get(p.ID())
 	session := nodeassistant.W122NewModelSession(ok, st.Launcher, st.ModelFromRecovery, st.ModelRecovery)
 	nodeassistant.W122HandleRouteFailure(w122RecoveryDeps{n}, p.ID(), launcher, model, persisted, fromRecovery, session)
-}
-
-// noteModelRouteUnavailable records model (and its resolved gateway arg, if any) as unavailable on launcher and drops
-// any active fallback hold targeting that failing model.
-func (n *Node) noteModelRouteUnavailable(id, launcher, model string) {
-	nodeassistant.W122NoteRouteUnavailable(w122RecoveryDeps{n}, id, launcher, model)
 }
 
 // clearStalePersistedModel clears session id's persisted Model when it still names badModel on launcher, resetting

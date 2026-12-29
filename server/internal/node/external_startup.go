@@ -98,26 +98,21 @@ func (n *Node) hostExternal(ctx context.Context, runner *nodeassistant.Runner, i
 		target: target.ID, revision: target.Revision}, externalStartupOf(ctx)}, ctx.Err()
 }
 
-func (h *externalHosting) launched(id string, r *nodeassistant.Runner) error {
-	if h.startup != nil {
-		if err := h.startup.launched(func() { _ = r.Signal(true) }); err != nil {
-			return err
-		}
-	}
+func (h *externalHosting) launched(id string, r *nodeassistant.Runner) {
 	externalTargets.Store(id, h.target)
-	return nil
+	if h.startup != nil {
+		h.startup.launched(func() { _ = r.Signal(true) })
+	}
 }
 
-// launched has a later cancellation kill what was started. One that came while it started kills it now.
-func (s *externalStartup) launched(kill func()) error {
+// launched has a cancellation kill what was started: a later one, or one that came while it started.
+func (s *externalStartup) launched(kill func()) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ctx.Err(); err != nil {
-		kill()
-		return err
-	}
 	s.kill = kill
-	return nil
+	s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		s.killPending()
+	}
 }
 
 func (s *externalStartup) killPending() {

@@ -279,9 +279,9 @@ func TestGateWriteItCannotFollow(t *testing.T) {
 // credentials it has now: the proxy is the process's, not the connection's.
 func TestKeptConversationSendsThroughTheNextConnection(t *testing.T) {
 	api := newFakeAPI(t)
-	keeper := newAssistantKeeper()
+	keeper := newResidentShare()
 	discard := log.New(io.Discard, "", 0)
-	first := &Node{dir: t.TempDir(), keeperState: keeper, logger: discard}
+	first := &Node{dir: t.TempDir(), handsOn: keeper.kept, gp: keeper.gates, logger: discard}
 	first.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL)}}, time.Now())
 	t.Cleanup(func() { first.gates().close() })
 	base, release, err := first.gates().open("ex", "")
@@ -289,7 +289,7 @@ func TestKeptConversationSendsThroughTheNextConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	next := &Node{dir: t.TempDir(), keeperState: keeper, logger: discard}
+	next := &Node{dir: t.TempDir(), handsOn: keeper.kept, gp: keeper.gates, logger: discard}
 	next.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL)}}, time.Now())
 	next.editPolicy(func(c *proto.AssistantLark) { c.Gates[0].Env["EXAMPLE_TOKEN"] = "rotated" })
 	next.grantGateCalls(next.policy.Snapshot(), next.policyConfig(), "", []larkCall{{Gate: 0, Method: "POST", Path: "/conversations/F1/messages", Body: `{"text":"hi"}`}}, proto.LarkLetThrough{Kind: proto.LarkThroughCard})

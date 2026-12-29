@@ -173,11 +173,11 @@ type codexRunner struct {
 
 var _ runnerRuntime = codexRunner{}
 
-func (r codexRunner) handOff(_ string, p *nodeassistant.Process, cursor uint64, gp runnerLeases) ([]byte, error) {
-	return r.checkpoint(p, cursor, gp, true)
+func (r codexRunner) handOff(_ string, p *nodeassistant.Process, cursor uint64) ([]byte, error) {
+	return r.checkpoint(p, cursor, true)
 }
 
-func (r codexRunner) checkpoint(p *nodeassistant.Process, cursor uint64, gp runnerLeases, detach bool) ([]byte, error) {
+func (r codexRunner) checkpoint(p *nodeassistant.Process, cursor uint64, detach bool) ([]byte, error) {
 	c := p.Codex()
 	if c == nil || !p.Hosted() {
 		return nil, errors.New("not an app-server conversation")
@@ -185,7 +185,7 @@ func (r codexRunner) checkpoint(p *nodeassistant.Process, cursor uint64, gp runn
 	if p.StartedWith().Agent != r.agent {
 		return nil, fmt.Errorf("a %s conversation in a %s runner", p.StartedWith().Agent, r.agent)
 	}
-	h := codexHandover{Version: codexHandoverVersion, Agent: r.agent, Proc: recordOf(p, cursor, gp)}
+	h := codexHandover{Version: codexHandoverVersion, Agent: r.agent, Proc: recordOf(p, cursor)}
 	if h.Proc.Conv == "" {
 		return nil, errors.New("the conversation has no session id yet")
 	}

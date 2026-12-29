@@ -67,7 +67,7 @@ func (n *Node) adoptSpareProc(cwd, launcher string, options ...modelExecution) *
 		return nil
 	}
 	n.processes.AdoptSpare()
-	n.keeper().registerSession(p) // n.mu held: n.mu -> k.mu
+	n.seat().Keep(p)
 	return p
 }
 

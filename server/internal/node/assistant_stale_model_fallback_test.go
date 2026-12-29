@@ -935,7 +935,7 @@ done
 		f := cliTest(t)
 		writeFakeClaudeTranscript(t, f.n, claudeConversation)
 		f.n.mu.Lock()
-		f.n.processes.ModelUnavailable("claude", "primary-model", time.Now())
+		f.n.processes.ModelUnavailable("claude", time.Now(), "primary-model")
 		f.n.mu.Unlock()
 		f.n.state.put(claudeConversation, sessionState{
 			Launcher:         "claude",

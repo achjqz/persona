@@ -476,8 +476,8 @@ type Node struct {
 	agyQuota          compactbeforeinput.AgyQuotaGate
 	agyIdle           agy.IdleCompactor
 	pendingIxSessions atomic.Pointer[map[string]bool]
-	// adoptedFailures: failures a handover carried here, resumed once this connection's session state is loaded.
-	adoptedFailures []adoptedFailure
+	// carriedFailures came with the conversations taken over, resumed once this connection's session state is loaded.
+	carriedFailures []nodeassistant.Carried
 	// recoveryMarks: the client-visible, node-owned record of each protected conversation's model recovery (#7824).
 	// The durable copy lives in session state (state.put); this map is the working one and its hydration source.
 	recoveryMarks map[string]*proto.ModelRecovery
@@ -489,8 +489,8 @@ type Node struct {
 	// resident is the process-long L1 kernel shared by every Node generation (nil on standalone/test Nodes).
 	resident *resident.Resident
 	mgrEpoch resident.ConnEpoch
-	// keeperState is the compat view of the process-long conversation state; read via keeper() (W6-2 moves it).
-	keeperState *assistantKeeper
+	// handsOn is what a resident node's connections hand on to each other; nil when this one is the node's only connection.
+	handsOn *nodeassistant.Resident
 	// Resuming (attach_resume.go): a resident node keeps a connection whose transport ended resumeWindow for the
 	// manager to take back; onPeer is told the connection's peer once it is made.
 	resumeWindow time.Duration
@@ -870,7 +870,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer cancel()
 	n.serveCtx = hooks.WithNodeLife(ctx, ctx)
 	defer func() { n.readonlyReports.Get().RevokeAllOwned() }() // standalone ends grants; resident shares them through carry
-	if n.keeper() != nil {
+	if n.handsOn != nil {
 		defer n.handOverAssistants() // last, once nothing of this connection runs (assistant_keep.go)
 	}
 	defer n.withdraws.looks.Open(ctx)() // nothing of this connection reads transcripts once it has ended
@@ -924,7 +924,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.archiveStreams.closeAll()
 	defer n.closeFulls() // none of the web's full herdr clients outlives this hub connection (fullclient.go)
 	defer func() {
-		if n.keeper() == nil {
+		if n.handsOn == nil {
 			n.existingSourceProxy().Close()
 		}
 	}() // release standalone Node attribution proxy after warm agy pool stops
@@ -970,9 +970,9 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.codices.report = func(cfg proto.CodexConfig) { _ = n.peer.Notify("codex.inventory", cfg) }
 	go n.runCodex(ctx)
 	var adopted []*nodeassistant.Process
-	if n.keeper() != nil { // before the state loads: a conversation taken over has lost no background task
+	if n.handsOn != nil { // before the state loads: a conversation taken over has lost no background task
 		n.installRunnerAdoptions() // runners an earlier node process handed over (runner_handover.go)
-		adopted = n.keeper().adopt(n)
+		adopted = n.takeOverAssistants()
 	}
 	var detachRuntime func()
 	startLocalSession := func() {
@@ -995,7 +995,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	go n.warmTranscripts(ctx)
 	reaped := make(chan struct{})
 	go func() { defer close(reaped); n.reapAssistants(ctx) }()
-	if n.keeper() == nil {
+	if n.handsOn == nil {
 		// The end of this connection is the end of its conversations (stopAtConnectionEnd): returned only once they
 		// have exited, since the process exits right after (`node --stdio`) and they would go on without it (#4259).
 		defer func() {

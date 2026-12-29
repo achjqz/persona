@@ -560,7 +560,7 @@ func processDoing(t *testing.T, n *Node, w codexapptest.EditWaits) (p *nodeassis
 	p = start.proc()
 	doing := []string{"release", "terminal", "compaction", "manual", "busy", "held message", "control"}
 	if w.Codex {
-		n.bindOwner(p)
+		n.seat().Connects(p)
 		nodeassistant.NewCodexConn(p, agentexec.CodexLink{}, nil)
 		doing = append(doing, "turn", "question")
 	}

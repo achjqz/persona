@@ -183,10 +183,12 @@ func (o *Owner) TakeHolds(left Holds) {
 
 // ModelUnavailable has later chains and starts pass over model on launcher for a while: at at its gateway did not serve
 // it.
-func (o *Owner) ModelUnavailable(launcher, model string, at time.Time) {
+func (o *Owner) ModelUnavailable(launcher string, at time.Time, names ...string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.unavailableLocked(launcher, model, at)
+	for _, model := range names {
+		o.unavailableLocked(launcher, model, at)
+	}
 }
 
 func (o *Owner) unavailableLocked(launcher, model string, at time.Time) {

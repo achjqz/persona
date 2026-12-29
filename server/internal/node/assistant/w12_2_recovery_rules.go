@@ -147,7 +147,7 @@ func W122HandleRouteFailure(d w122RouteFailureDeps, id, launcher, model string, 
 	}
 }
 
-// w122RouteNoteDeps is what noteModelRouteUnavailable needs.
+// w122RouteNoteDeps is what W122NoteRouteUnavailable needs.
 type w122RouteNoteDeps interface {
 	W122ClaudeArg(launcher, model string) string
 	W122RouteUnavailable(id, launcher, model, resolved string)

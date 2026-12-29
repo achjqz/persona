@@ -18,70 +18,37 @@ import (
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
-// A kept process whose Wait returns while adopt installs it is never left in the new Node's tables: its pid, given to another process, would name the conversation there for as long as the node runs.
-func TestAdoptLeavesOutAProcessThatExitedAsItWasInstalled(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		dead, reaped bool
-		installed    bool
-	}{
-		{"running", false, false, true},
-		{"waited for, group still being swept", false, true, false},
-		{"exited", true, true, false},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			n := assistantNode(t)
-			p := fakeAssistantProc("conv-1", 4001, "", c.dead, c.reaped)
-			nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: "codex-key"}, nil)
-			n.mu.Lock()
-			got := n.installAdoptedLocked(p)
-			n.mu.Unlock()
-			if got != c.installed {
-				t.Fatalf("installed %v, want %v", got, c.installed)
-			}
-			if ownerOf(p, nil) != n {
-				t.Fatal("the owner is not the adopting Node: an exit after this would look in the old one's tables")
-			}
-			inTables := n.processes.Session("conv-1") == p || n.processes.Provisional("codex-key") == p
-			if inTables != c.installed {
-				t.Fatalf("in the new Node's tables: %v, want %v", inTables, c.installed)
-			}
-		})
-	}
-}
-
 // adopt and the process exit race in every order, in every other round with the process's own publishing on that connection (a restore): once all finish the dead process is in neither Node's tables nor kept. Run with -race.
 func TestAdoptRacingAnExitNeverOrphansTheProcess(t *testing.T) {
 	const id, key = "conv-race", "codex-race"
 	a, b := assistantNode(t), assistantNode(t)
 	for i := range 400 {
-		k := newAssistantKeeper()
-		a.keeperState, b.keeperState = k, k
+		k := residentOf(a, b)
 		p := fakeAssistantProc(id, 4100+i, "", false, false)
 		exitWatched(p)
 		nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
 		var wg sync.WaitGroup
 		if i%2 == 1 { // a restore on b
-			b.bindOwner(p)
-			k.registerSession(p)
+			b.seat().Connects(p)
+			b.seat().Keep(p)
 			wg.Go(func() { b.publishSession(p) })
 		} else {
-			a.bindOwner(p)
+			a.seat().Connects(p)
 			a.processes.Register(id, key, p)
 			a.handOverAssistants()
-			if cur, ok := k.sessions.Get(id); !ok || cur != p {
+			if k.holder(id) != p {
 				t.Fatal("the running process was not kept")
 			}
 		}
-		wg.Go(func() { k.adopt(b) })
+		wg.Go(func() { b.takeOverAssistants() })
 		wg.Go(func() { // what the exit does the moment Wait returns, and once the group is swept
 			p.WaitedFor()
 			a.detachReaped(p)
 			exits(p)
-			a.retireAuthority(true, p, false)
+			a.seat().Forget(p, false)
 		})
 		wg.Wait()
-		if b.processes.Has(id) || b.processes.Provisional(key) != nil || a.processes.Has(id) || a.processes.Provisional(key) != nil || k.sessions.Has(id, p) {
+		if b.processes.Has(id) || b.processes.Provisional(key) != nil || a.processes.Has(id) || a.processes.Provisional(key) != nil || k.holder(id) == p {
 			t.Fatalf("round %d: the exited process stayed in a table", i)
 		}
 	}
@@ -92,12 +59,11 @@ func TestCodexExitingAsItIsNamedLeavesNothing(t *testing.T) {
 	const id, key = "conv-named", "codex-named"
 	n := assistantNode(t)
 	for i := range 400 {
-		k := newAssistantKeeper()
-		n.keeperState = k
+		k := residentOf(n)
 		p := testProc(agentexec.ProcessStart{Agent: "codex", Cmd: &exec.Cmd{Process: &os.Process{Pid: 4500 + i}}})
 		p.WatchedOn(nil, nil, false)
 		nodeassistant.NewCodexConn(p, agentexec.CodexLink{Key: key}, nil)
-		n.bindOwner(p)
+		n.seat().Connects(p)
 		n.processes.Register("", key, p)
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -108,8 +74,8 @@ func TestCodexExitingAsItIsNamedLeavesNothing(t *testing.T) {
 		})
 		wg.Go(func() { p.WaitedFor(); n.AssistantExited(p, nil) })
 		wg.Wait()
-		if n.processes.Has(id) || n.processes.Provisional(key) != nil || k.sessions.Present(id) {
-			t.Fatalf("round %d: session %v, key %v, kept %v", i, n.processes.Has(id), n.processes.Provisional(key) != nil, k.sessions.Present(id))
+		if n.processes.Has(id) || n.processes.Provisional(key) != nil || k.holder(id) != nil {
+			t.Fatalf("round %d: session %v, key %v, kept %v", i, n.processes.Has(id), n.processes.Provisional(key) != nil, k.holder(id) != nil)
 		}
 	}
 }

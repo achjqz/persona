@@ -213,8 +213,8 @@ func (n *Node) stopSettled(ctx context.Context, p *nodeassistant.Process) bool {
 		held := subagentActive || n.hookFlights.active(p.ID()) || n.recoveries().Of(p.ID()) != nil
 		look, current := n.processes.LetGoAndTake(p, held, settleFor())
 		if look.Stop && current {
-			keepLaunch(&n.policy, p)
-			n.retireAuthority(true, p, false) // p released: n->k, not p->k (#33387)
+			p.KeepLaunch(&n.policy)
+			n.seat().Forget(p, false) // p released: n->k, not p->k (#33387)
 		}
 		n.mu.Unlock()
 		if look.Stop && look.Alive {

@@ -94,7 +94,7 @@ var errAssistantOriginBusy = errors.New("conversation origin changed while the p
 // that process speak as the conversation (localAssistantRoots). It returns the owner it was taken from, whether it was
 // that owner's spare, and the turn recovery its exit finishes (nil: none).
 func (n *Node) detachReaped(p *nodeassistant.Process) (owner *Node, wasSpare bool, recovery *nodeassistant.Recovery) {
-	n.retireAuthority(true, p, false) // exited between two connections
+	n.seat().Forget(p, false) // exited between two connections
 	id, _ := nodeassistant.ExitSnapshot(p)
 	var key string
 	if c := p.Codex(); c != nil {
@@ -108,7 +108,7 @@ func (n *Node) detachReaped(p *nodeassistant.Process) (owner *Node, wasSpare boo
 		owner.processes.TakeSpare()
 	}
 	if current {
-		keepLaunch(&owner.policy, p)               // a crash keeps it too (launchWritePolicy)
+		p.KeepLaunch(&owner.policy)                // a crash keeps it too (launchWritePolicy)
 		if !p.Stopped() || !p.CacheWarmTripped() { // a retry that recycles its tripped proxy is already taking over this turn
 			recovery = owner.recoveries().Of(id)
 		}
@@ -1635,7 +1635,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				n.restorePendingRewindReset(id, rewindOrigPath, rewindBackupPath)
 			}
 			if execution.PersistedModel && execution.Model != "" && assistantModelRouteUnavailable(err.Error()) {
-				n.noteModelRouteUnavailable(id, launcher, execution.Model)
+				nodeassistant.W122NoteRouteUnavailable(w122RecoveryDeps{n}, id, launcher, execution.Model)
 				n.clearStalePersistedModel(id, launcher, execution.Model)
 			}
 			return "", assistantStartupRefusal(err)
@@ -1799,7 +1799,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if err := n.deliverCodex(telemetry.WithNodeSend(ctx, timing), p.Codex(), codexLive, text, images, selected...); err != nil {
 			p.TurnNotDelivered()
 			if execution.PersistedModel && execution.Model != "" && assistantModelRouteUnavailable(err.Error()) {
-				n.noteModelRouteUnavailable(id, launcher, execution.Model)
+				nodeassistant.W122NoteRouteUnavailable(w122RecoveryDeps{n}, id, launcher, execution.Model)
 				n.clearStalePersistedModel(id, launcher, execution.Model)
 			}
 			if maybeDelivered(err) {
@@ -2410,31 +2410,18 @@ func (n *Node) emitLive(p *nodeassistant.Process, text string) {
 	n.notifyLive(p, text)
 }
 
-// notifyLive sends p's live text unless another process has the conversation now (LiveTextOutdated). deltaMu is held
+// notifyLive sends p's live text unless another process has the conversation now (Seat.Shows). deltaMu is held
 // from the look at the tables to the send, so what a replacement shows goes after it. Lock order: deltaMu, then n.mu
-// and the keeper's, then, with those released, the holder's own; none of them is held for the send.
+// and the Resident's, then, with those released, the holder's own; none of them is held for the send.
 func (n *Node) notifyLive(p *nodeassistant.Process, text string) {
-	if !nodeassistant.LiveTextOutdated(n.holderOf(p.ID()), p, text, (*nodeassistant.Process).HasShownText) {
+	if n.seat().Shows(p, text) {
 		n.notifyDelta(p.ID(), text)
 	}
 }
 
-// holderOf is the process that has conversation id now, nil for none.
-func (n *Node) holderOf(id string) *nodeassistant.Process {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	holder := n.processes.Session(id)
-	if k := n.keeper(); holder == nil && k != nil { // n handed its conversations over: the next connection's process
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		holder, _ = k.sessions.Get(id)
-	}
-	return holder
-}
-
 // successorCompacts: another process has p's conversation and compacts it, so the compaction running is not p's to end.
 func (n *Node) successorCompacts(p *nodeassistant.Process) bool {
-	holder := n.holderOf(p.ID())
+	holder := n.seat().Holder(p.ID())
 	return holder != nil && holder != p && holder.CompactionInProgress()
 }
 

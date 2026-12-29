@@ -136,15 +136,6 @@ func (rs *Recoveries) DropOf(id string, p *Process) {
 	}
 }
 
-// Leaves ends chain r of conversation id: the connection that takes it over has no process for it. Another one stays.
-func (rs *Recoveries) Leaves(id string, r *Recovery) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if rs.byID[id] == r {
-		delete(rs.byID, id)
-	}
-}
-
 // Over ends conversation id's chain on a result that needs none. With moved, the chain had switched the conversation on
 // launcher away from from, so it is to stay on the model that answered.
 func (rs *Recoveries) Over(id, launcher string) (r *Recovery, from modelswitch.Execution, moved bool) {
@@ -359,9 +350,7 @@ func (rs *Recoveries) Next(o *Owner, p *Process, expected *Recovery, f Failure, 
 			return nil, false
 		}
 		if v.Unavailable() {
-			now := time.Now()
-			o.ModelUnavailable(launcher, t.key, now)
-			o.ModelUnavailable(launcher, t.reply, now)
+			o.ModelUnavailable(launcher, time.Now(), t.key, t.reply) // in one go: no chain picks one name while the other is known
 			assistantrecovery.SpendRetry(r.retried, t.key)
 		}
 		if a.other = !assistantrecovery.SameModelRetry(r.retried, t.key); a.other && t.ran.Strict {

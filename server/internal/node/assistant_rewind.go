@@ -600,7 +600,7 @@ func (n *Node) stopForRewind(ctx context.Context, id string, p *nodeassistant.Pr
 	n.mu.Lock()
 	current := n.takeAssistantLocked(id)
 	n.mu.Unlock()
-	n.retireAuthority(true, current, false)
+	n.seat().Forget(current, false)
 	if left := stopAndWait([]*nodeassistant.Process{p}); left > 0 {
 		n.mu.Lock()
 		if !n.processes.Has(id) {
