@@ -274,7 +274,7 @@ func (s *Service) forwardInboxToTodos(ctx context.Context) {
 			WithInboxItem(t.InboxItem).
 			WithReviewLinks(reviewLinks).
 			WithWait(waitRef, waitAt),
-			reposByTodo[t.ID], repository.ExcludedPRKeys(reposByTodo[t.ID], seen[t.ID], normalizePRKey))
+			reposByTodo[t.ID], repository.ExcludedPRKeys(reposByTodo[t.ID], seen[t.ID], taskapp.NormalizePRURL))
 	}
 	if st, ok := s.store().(chatSentStore); ok {
 		cfg := s.settings(ctx)
@@ -1058,7 +1058,7 @@ func (s *Service) leaveInboxFailure(ctx context.Context, p stages.TodoPRStatus) 
 }
 
 func ciRecoveryKey(p stages.TodoPRStatus) string {
-	return "inbox.ci_recovered." + namedClientID(normalizePRKey(p.URL)+"\n"+p.HeadOID)
+	return "inbox.ci_recovered." + namedClientID(taskapp.NormalizePRURL(p.URL)+"\n"+p.HeadOID)
 }
 
 // inboxFilesCI reports whether Inbox can file the PR's failure. Any other review link keeps the direct route.
@@ -1073,7 +1073,7 @@ func inboxFilesCI(url string) bool {
 func (s *Service) observeInboxCI(ctx context.Context, snap record.InboxItem, m todoForwardMatch) bool {
 	prs, _ := inboxlink.PRs(&snap)
 	identity, _, err := repository.ParseTaskLink(m.canonicalURL)
-	if err != nil || identity.Provider != snap.Source || len(prs) != 1 || normalizePRKey(prs[0]) != normalizePRKey(m.canonicalURL) {
+	if err != nil || identity.Provider != snap.Source || len(prs) != 1 || taskapp.NormalizePRURL(prs[0]) != taskapp.NormalizePRURL(m.canonicalURL) {
 		return false
 	}
 	match := ciPRURL.FindStringSubmatch(m.canonicalURL)
