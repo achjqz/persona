@@ -144,7 +144,7 @@ internal fun CoreTaskRowWire.isOwnerWaiting(): Boolean =
 /** [detailed]: the detail of [previous] has been read before, at any revision. */
 internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boolean = false): Boolean {
     if (askPending == true && previous?.ask == null) return true
-    if (askPending == true && previous?.ask?.isStaleDecisionFor(phase, needs) == true) return true
+    if (askPending == true && previous?.ask?.isStaleDecisionFor(phase, needs, previous.view?.asks) == true) return true
     if (phase == CoreTaskPhase.PendingReview && previous?.ask?.isDecisionOrBlocked() == true) return true
     // Undo leaves updated_at alone. Older summaries also omit seen_at, so confirm a disappearing mark
     // against the detail before clearing it, within the existing limit on detail reads.
@@ -170,6 +170,11 @@ internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boole
  * `needs.since`; the latter is the open ask's `asked_at` (#42750).
  */
 private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
+    val needsSince = needs?.since
+    val heldDecisionRound = needs?.kind == "decision" &&
+        previous.ask?.isDecisionOrBlocked() == true &&
+        previous.view?.asks.hasSameRoundDecision(previous.ask) &&
+        (needsSince == null || previous.ask?.askedAt?.let { sameIsoInstant(needsSince, it) } == true)
     // A decision freshness group can move between current and recheck while updated_at, phase and needs.since stay
     // frozen (a clock boundary, not a task edit), so confirm the change with a bounded detail read.
     if (freshness != null && freshness != previous.freshness) return true
@@ -178,15 +183,17 @@ private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
     // needs_you interruption), so read one bounded detail to clear the stale rich ask state. Rows that never
     // carried them keep the dedup.
     if (previous.freshness != null && freshness == null) return true
-    if (previous.needs != null && needs == null) return true
-    if (previous.askPending == true && askPending != true) return true
-    if (previous.ask != null && askPending != true &&
-        (previous.askPending != null || previous.freshness != null || previous.needs != null)
+    if (previous.needs != null && needs == null &&
+        (previous.askPending != null || previous.freshness != null)
+    ) return true
+    if (previous.askPending == true && askPending != true && !heldDecisionRound) return true
+    if (previous.ask != null && askPending != true && !heldDecisionRound &&
+        (previous.askPending != null || previous.freshness != null)
     ) return true
     // `ask_pending` is omitempty on the server wire: outside NeedsYou, omission means no open ask while updated_at
     // stayed frozen (NeedsYou preserves omission for pre-ask_pending hubs).
     val effectiveAskPending = askPending ?: if (phase == CoreTaskPhase.NeedsYou) previous.askPending else false
-    if (effectiveAskPending == false && previous.ask != null) return true
+    if (effectiveAskPending == false && previous.ask != null && !heldDecisionRound) return true
     if (previous.phase != null && previous.phase != this.phase) return true
     val previousPhase = previous.view?.phase
     if (previousPhase != null && previousPhase != phaseValue()) return true
@@ -198,10 +205,11 @@ private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
         val knownSince = listOfNotNull(
             previous.ask?.askedAt?.let(::parseTime),
             previous.view?.since?.let(::parseTime),
+            previous.needs?.since?.let(::parseTime),
         )
         if (knownSince.isEmpty() || since.isAfter(knownSince.max())) return true
     }
-    val previousKind = previous.view?.asks?.firstOrNull()?.kind
+    val previousKind = previous.needs?.kind?.raw ?: previous.view?.asks?.firstOrNull()?.kind
     if (needs.kind != null && previousKind != null && needs.kind != previousKind) return true
     return false
 }
@@ -212,11 +220,54 @@ private fun TodoAsk.isBlockedDelivery(): Boolean =
 private fun TodoAsk.isDecisionOrBlocked(): Boolean =
     outcome == "decide" || isBlockedDelivery()
 
-private fun TodoAsk.isStaleDecisionFor(phase: CoreTaskPhase, needs: CoreTaskNeedsWire?): Boolean {
+private fun OwnerAsk.isStepAsk(): Boolean = id.startsWith("step:")
+
+private fun OwnerAsk.isTaskDecisionLike(): Boolean =
+    !isStepAsk() && (
+        (delivery == "blocked" && !chosen.isNullOrBlank()) ||
+            id.startsWith("todo:decision@") ||
+            (home == "todo" && kind == "decision")
+        )
+
+private fun OwnerAsk.isViewLevelAsk(): Boolean = isStepAsk() || home != "todo"
+
+private fun OwnerAsk.isParentTaskAsk(): Boolean = !isStepAsk() && (home == "todo" || isTaskDecisionLike())
+
+private fun OwnerAsk.matchesNeedsSince(since: String?): Boolean {
+    if (since.isNullOrBlank()) return false
+    if (!round.isNullOrBlank() && sameIsoInstant(round, since)) return true
+    val idSince = id.substringAfterLast('@', "")
+    return idSince.isNotBlank() && sameIsoInstant(idSince, since)
+}
+
+private fun sameIsoInstant(a: String?, b: String?): Boolean {
+    if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+    if (a == b) return true
+    val left = parseTime(a) ?: return false
+    val right = parseTime(b) ?: return false
+    return left == right
+}
+
+private fun OwnerAsk.isSameDecisionRound(ask: TodoAsk?): Boolean {
+    if (ask == null || !ask.isDecisionOrBlocked() || !isTaskDecisionLike()) return false
+    val askedAt = ask.askedAt.takeIf(String::isNotBlank) ?: return false
+    if (!round.isNullOrBlank()) return sameIsoInstant(round, askedAt)
+    return id == "todo:decision@$askedAt"
+}
+
+private fun List<OwnerAsk>?.hasSameRoundDecision(ask: TodoAsk?): Boolean =
+    this?.any { it.isSameDecisionRound(ask) } == true
+
+private fun TodoAsk.isStaleDecisionFor(
+    phase: CoreTaskPhase,
+    needs: CoreTaskNeedsWire?,
+    viewAsks: List<OwnerAsk>? = null,
+): Boolean {
     if (!isDecisionOrBlocked()) return false
     if (phase == CoreTaskPhase.PendingReview) return true
     if (phase != CoreTaskPhase.NeedsYou) return false
-    if (needs?.kind != null && needs.kind != "decision") return true
+    val sameRoundDecision = viewAsks.hasSameRoundDecision(this)
+    if (needs?.kind != null && needs.kind != "decision") return !sameRoundDecision
     val nextSince = needs?.since?.let(::parseTime)
     val currentAskedAt = askedAt.takeIf(String::isNotBlank)?.let(::parseTime)
     return nextSince != null && currentAskedAt != null && nextSince.isAfter(currentAskedAt)
@@ -227,9 +278,11 @@ private fun List<OwnerAsk>?.withoutRetryAsks(): List<OwnerAsk>? =
 
 private fun List<OwnerAsk>?.withoutDecisionAsks(includeSynthetic: Boolean = false): List<OwnerAsk>? =
     this?.filterNot {
-        (it.delivery == "blocked" && !it.chosen.isNullOrBlank()) ||
-            it.id.startsWith("todo:decision@") ||
-            (it.home == "todo" && it.kind == "decision" && (includeSynthetic || !it.round.isNullOrBlank()))
+        !it.isStepAsk() && (
+            (it.delivery == "blocked" && !it.chosen.isNullOrBlank()) ||
+                it.id.startsWith("todo:decision@") ||
+                (it.home == "todo" && it.kind == "decision" && (includeSynthetic || !it.round.isNullOrBlank()))
+            )
     }?.takeIf { it.isNotEmpty() }
 
 /**
@@ -244,6 +297,7 @@ internal fun CoreTaskRowWire.mergeInto(
     previous: Todo?,
     owner: String?,
     detailAuthoritative: Boolean = false,
+    askPendingObserved: Boolean = previous?.askPending != null,
 ): Todo {
     val phase = phaseValue()
     val direction = effectiveDirectionId?.trim()?.takeIf { it.isNotEmpty() }
@@ -257,6 +311,21 @@ internal fun CoreTaskRowWire.mergeInto(
     val closed = phase == TodoPhase.Done
     val cancelled = this.phase == CoreTaskPhase.Cancelled || cancelledAt != null
     val superseded = failedStartSuperseded == true
+    val needsYouPhase = this.phase == CoreTaskPhase.NeedsYou
+    val summaryNeeds = needs?.kind?.takeIf { it.isNotBlank() }?.let { kind ->
+        CoreTaskNeeds(CoreTaskNeedsKind.of(kind), needs.since)
+    }
+    val askPendingAuthoritative = askPending != null || askPendingObserved
+    val cachedAskState = base.ask != null || oldView?.asks != null || base.needs != null
+    val detailActiveDecision = detailAuthoritative && needsYouPhase && askPending == null &&
+        base.ask?.isDecisionOrBlocked() == true && oldView?.asks.hasSameRoundDecision(base.ask)
+    val needsDecisionSameRound = needsYouPhase && askPending == null &&
+        summaryNeeds?.kind == CoreTaskNeedsKind.Decision &&
+        base.ask?.isDecisionOrBlocked() == true && oldView?.asks.hasSameRoundDecision(base.ask) &&
+        run {
+            val needsSince = needs?.since
+            needsSince == null || base.ask?.askedAt?.let { sameIsoInstant(needsSince, it) } == true
+        }
     val clearedFailedStart = closed || cancelled || superseded || when (this.phase) {
         CoreTaskPhase.Working, CoreTaskPhase.Waiting, CoreTaskPhase.PendingReview -> true
         CoreTaskPhase.Idle -> idle != null && idle.reason != CoreTaskIdleReason.StartFailed
@@ -267,20 +336,29 @@ internal fun CoreTaskRowWire.mergeInto(
     val nextAskPending = when {
         closed || cancelled -> false
         askPending != null -> askPending
-        detailAuthoritative && base.ask != null -> true
-        coreProjection -> false
-        this.phase == CoreTaskPhase.NeedsYou -> base.askPending
-        else -> false
+        detailActiveDecision && askPendingObserved -> true
+        needsDecisionSameRound -> base.askPending
+        askPendingAuthoritative -> false
+        !needsYouPhase -> false
+        !cachedAskState -> false
+        summaryNeeds != null && base.ask == null -> false
+        else -> base.askPending
     }
+    val sameRoundDecisionActive = needsYouPhase &&
+        base.ask?.isDecisionOrBlocked() == true && oldView?.asks.hasSameRoundDecision(base.ask) &&
+        (nextAskPending != false || needsDecisionSameRound)
+    val unknownHubOmission = needsYouPhase && askPending == null && !askPendingAuthoritative &&
+        summaryNeeds == null && previous?.askPending == null && base.ask != null
     val clearedAsk = when {
         closed || cancelled || askPending == false -> true
         detailAuthoritative -> false
-        nextAskPending == false -> true
-        base.ask?.isStaleDecisionFor(this.phase, needs) == true -> true
+        nextAskPending == false && !sameRoundDecisionActive -> true
+        base.ask?.isStaleDecisionFor(this.phase, needs, oldView?.asks) == true -> true
         else -> false
     }
     val clearedDecision = this.phase != CoreTaskPhase.NeedsYou || clearedAsk ||
-        (detailAuthoritative && base.ask?.isDecisionOrBlocked() != true)
+        (detailAuthoritative && base.ask?.isDecisionOrBlocked() != true && !unknownHubOmission &&
+            summaryNeeds?.kind != CoreTaskNeedsKind.Decision)
     val nextReason = when {
         cancelled -> TodoReason.Canceled
         superseded -> TodoReason.Superseded
@@ -296,14 +374,24 @@ internal fun CoreTaskRowWire.mergeInto(
     val retryNeedsCleared = clearedFailedStart &&
         previous?.needs?.kind == CoreTaskNeedsKind.Retry &&
         this.phase != CoreTaskPhase.NeedsYou
-    val viewAsksWithdrawn = coreProjection && previous != null && (
-        (previous.freshness != null && freshness == null) ||
-            (previous.needs != null && needs?.kind != previous.needs?.kind?.raw && !retryNeedsCleared)
+    val oldNeeds = previous?.needs
+    val oldTopKind = oldNeeds?.kind?.raw
+    val needsKindChanged = previous?.needs != null &&
+        needs?.kind != oldTopKind && !retryNeedsCleared && !unknownHubOmission
+    val taskAskWithdrawn = !(detailActiveDecision || needsDecisionSameRound) && (
+        closed || cancelled || superseded || askPending == false ||
+            (askPending == null && askPendingAuthoritative)
         )
+    val hasStepDecisionAsk = oldView?.asks?.any { it.isStepAsk() && it.kind == "decision" } == true
+    val effectiveSummaryNeeds = summaryNeeds?.takeIf {
+        !(nextAskPending == false && it.kind == CoreTaskNeedsKind.Decision && it.since == null && !hasStepDecisionAsk)
+    }
+    val stepDecisionActive = needsYouPhase && summaryNeeds?.kind == CoreTaskNeedsKind.Decision
+    val preserveViewNeeds = needsYouPhase && effectiveSummaryNeeds != null
     val nextAsks = when {
-        closed || cancelled || superseded || askPending == false -> null
-        askPending == null && previous?.askPending == true -> null
-        viewAsksWithdrawn -> null
+        closed || cancelled || superseded -> null
+        taskAskWithdrawn && !preserveViewNeeds -> null
+        needsKindChanged && needs == null && needsYouPhase && !detailActiveDecision -> null
         else -> {
             var asks = oldView?.asks
             if (clearedFailedStart) asks = asks.withoutRetryAsks()
@@ -311,6 +399,34 @@ internal fun CoreTaskRowWire.mergeInto(
                 asks = asks.withoutDecisionAsks(
                     includeSynthetic = this.phase == CoreTaskPhase.PendingReview && !retryNeedsCleared,
                 )
+            }
+            if (needsKindChanged) {
+                if (oldTopKind == "decision") {
+                    asks = if (needsYouPhase && sameRoundDecisionActive) {
+                        asks?.filter { ask ->
+                            (!ask.isTaskDecisionLike() && !(ask.isViewLevelAsk() && ask.kind == oldTopKind)) ||
+                                ask.isSameDecisionRound(base.ask)
+                        }?.takeIf { it.isNotEmpty() }
+                    } else {
+                        asks?.filterNot { it.isTaskDecisionLike() || it.kind == oldTopKind }?.takeIf { it.isNotEmpty() }
+                    }
+                } else {
+                    asks = asks?.filterNot { it.kind == oldTopKind }?.takeIf { it.isNotEmpty() }
+                    if (needsYouPhase) {
+                        asks = asks?.filterNot {
+                            it.isTaskDecisionLike() && !(sameRoundDecisionActive && it.isSameDecisionRound(base.ask))
+                        }?.takeIf { it.isNotEmpty() }
+                    }
+                }
+            }
+            if (!stepDecisionActive) {
+                asks = asks?.filterNot { it.isStepAsk() && it.kind == "decision" }?.takeIf { it.isNotEmpty() }
+            }
+            if (!needsYouPhase && oldNeeds != null && oldNeeds.kind != CoreTaskNeedsKind.Retry) {
+                asks = null
+            }
+            if (taskAskWithdrawn && preserveViewNeeds) {
+                asks = asks?.filterNot { it.isParentTaskAsk() }?.takeIf { it.isNotEmpty() }
             }
             asks
         }
@@ -340,20 +456,21 @@ internal fun CoreTaskRowWire.mergeInto(
         failedStartSuperseded != null -> failedStartSuperseded
         else -> base.failedStartSuperseded
     }
-    val summaryNeeds = needs?.kind?.takeIf { it.isNotBlank() }?.let { kind ->
-        CoreTaskNeeds(CoreTaskNeedsKind.of(kind), needs.since)
-    }
-    val activeNeedsYou = this.phase == CoreTaskPhase.NeedsYou && nextAskPending != false
+    val detailNeedsFallback = detailActiveDecision && summaryNeeds == null
+    val hubNeedsKnown = askPending != null || previous?.askPending != null || askPendingObserved
     val nextNeeds = when {
-        !activeNeedsYou -> null
-        summaryNeeds != null -> summaryNeeds
-        coreProjection || clearedFailedStart -> null
+        !needsYouPhase -> null
+        effectiveSummaryNeeds != null -> effectiveSummaryNeeds
+        detailNeedsFallback && base.needs != null -> base.needs
+        hubNeedsKnown -> null
         else -> base.needs
     }
     val nextFreshness = when {
         freshness != null -> freshness
+        unknownHubOmission -> base.freshness.takeIf { nextNeeds != null }
+        sameRoundDecisionActive -> base.freshness
         coreProjection -> null
-        else -> base.freshness.takeIf { activeNeedsYou }
+        else -> base.freshness.takeIf { nextNeeds != null || nextAskPending != false }
     }
     return base.copy(
         id = id,
@@ -489,25 +606,66 @@ internal fun mergeCoreTaskDetail(previous: Todo?, raw: JsonObject, owner: String
         if (key == "wait" || key == "idle") continue
         fields[key] = value
     }
+    val observedAskPending = raw.containsKey("ask_pending") ||
+        previous?.askPending == true ||
+        (previous?.askPending == false && previous.needs != null)
     val decoded = try {
         JsonCodec.decodeFromJsonElement(Todo.serializer(), JsonObject(fields))
     } catch (_: Exception) {
         return null
     }.let { todo ->
-        // A Core detail row does not carry the legacy view; for a cached Core row its previous asks are stale.
-        if (previousCoreProjection && !raw.containsKey("view")) {
-            todo.copy(view = todo.view?.copy(asks = null))
-        } else {
-            todo
+        var out = todo
+        if (todo.ask != null) {
+            if (!raw.containsKey("needs") && previous?.needs != null) out = out.copy(needs = previous.needs)
+            if (!observedAskPending && !raw.containsKey("freshness") && previous?.freshness != null) {
+                out = out.copy(freshness = previous.freshness)
+            }
         }
+        out
     }
     val summary = try {
         JsonCodec.decodeFromJsonElement(CoreTaskRowWire.serializer(), raw)
     } catch (_: Exception) {
         null
     }
-    val merged = summary?.mergeInto(decoded, owner, detailAuthoritative = true) ?: decoded.copy(
-        manager = owner ?: decoded.manager ?: previous?.manager,
+    val reconciled = if (previousCoreProjection && !raw.containsKey("view")) {
+        // A Core detail row does not carry the legacy view. Reconcile cached asks by round and type instead of
+        // dropping the whole list: keep the active decision's same-round ask (with its risk) and any view-level
+        // run/step ask still backed by the detail's needs kind and round.
+        val previousNeedsKind = previous.needs?.kind?.raw
+        val previousNeedsSince = previous.needs?.since
+        val detailPhase = summary?.phase ?: decoded.phase
+        val detailNeedsKind = summary?.needs?.kind?.takeIf { it.isNotBlank() }
+            ?: decoded.needs?.kind?.raw?.takeIf { it.isNotBlank() }
+        val detailNeedsSince = summary?.needs?.since ?: decoded.needs?.since
+        val detailNeedsKindChanged = previousNeedsKind != null && detailNeedsKind != null &&
+            detailNeedsKind != previousNeedsKind
+        val detailRoundAdvanced = previousNeedsSince != null && detailNeedsSince != null &&
+            parseTime(detailNeedsSince)?.let { next ->
+                parseTime(previousNeedsSince)?.let { old -> next.isAfter(old) }
+            } == true
+        val preserveViewAsks = detailPhase == CoreTaskPhase.NeedsYou && detailNeedsKind != null
+        val activeAsk = decoded.ask
+        val kept = decoded.view?.asks?.filter { ask ->
+            val sameRoundDecision = ask.isSameDecisionRound(activeAsk)
+            val viewLevelMatch = preserveViewAsks && ask.isViewLevelAsk() && when {
+                detailNeedsKindChanged -> ask.kind == detailNeedsKind
+                detailRoundAdvanced -> ask.matchesNeedsSince(detailNeedsSince)
+                else -> true
+            }
+            sameRoundDecision || viewLevelMatch
+        }?.takeIf { it.isNotEmpty() }
+        decoded.copy(view = decoded.view?.copy(asks = kept))
+    } else {
+        decoded
+    }
+    val merged = summary?.mergeInto(
+        reconciled,
+        owner,
+        detailAuthoritative = true,
+        askPendingObserved = observedAskPending,
+    ) ?: reconciled.copy(
+        manager = owner ?: reconciled.manager ?: previous?.manager,
         itemType = "task",
     )
     return merged.copy(

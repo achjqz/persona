@@ -38,6 +38,7 @@ import persona.core.contracts.generated.TodoID
 import persona.core.domain.tasks.assistantEntries
 import persona.core.domain.tasks.isBlockedDecision
 import persona.core.domain.tasks.recheckDecision
+import persona.core.domain.tasks.requiresDecisionDetailReview
 import persona.core.domain.tasks.trayNeedsYou
 
 class TaskDomainSupportTest {
@@ -1442,6 +1443,727 @@ class TaskDomainSupportTest {
         assertEquals("user_check", mergedUserCheckDetail.supervision?.state)
         assertFalse(mergedUserCheckDetail.isBlockedDecision)
         assertFalse(userCheckSummary.needsBoundedDetail(mergedUserCheckDetail, detailed = true))
+    }
+
+    @Test fun olderHubDetailPreservesActiveAskNeedsAndViewAsksAcrossOmittedAskPendingPoll() {
+        val askedAt = "2026-12-29T05:08:00Z"
+        val riskAsk = OwnerAsk(
+            id = "todo:decision@$askedAt",
+            kind = "decision",
+            home = "todo",
+            round = askedAt,
+            risk = "open",
+        )
+        val olderRow = Todo(
+            id = "old_hub",
+            title = "Older hub task",
+            origin = "dir-old",
+            directionId = "dir-old",
+            effectiveDirectionId = "dir-old",
+            createdAt = askedAt,
+            updatedAt = askedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = null,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, askedAt),
+            ask = TodoAsk(outcome = "decide", verdict = "Choose", askedAt = askedAt, question = "Proceed?"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = askedAt,
+                asks = listOf(riskAsk),
+            ),
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "old_hub", "title": "Older hub task", "phase": "needs_you", "updated_at": "$askedAt",
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$askedAt", "question": "Proceed?"},
+              "needs": {"kind": "decision", "since": "$askedAt"}, "origin": "dir-old", "agents": []
+            }
+            """.trimIndent(),
+        )
+
+        val detailed = requireNotNull(mergeCoreTaskDetail(olderRow, detailRaw, "assistant"))
+
+        // An older hub never sent ask_pending; the detail fold must not invent true from the present ask.
+        assertNull(detailed.askPending)
+        assertEquals("decide", detailed.ask?.outcome)
+        assertEquals(CoreTaskNeedsKind.Decision, detailed.needs?.kind)
+        assertEquals(listOf(riskAsk), detailed.view?.asks)
+
+        val narrow = CoreTaskRowWire(
+            id = "old_hub",
+            title = "Older hub task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = askedAt,
+            origin = "dir-old",
+        ).mergeInto(detailed, "assistant")
+
+        assertNull(narrow.askPending)
+        assertEquals("decide", narrow.ask?.outcome)
+        assertEquals(CoreTaskNeedsKind.Decision, narrow.needs?.kind)
+        assertEquals(listOf(riskAsk), narrow.view?.asks)
+        assertEquals("open", narrow.view?.asks?.single()?.risk)
+        assertTrue(requiresDecisionDetailReview(narrow))
+
+        // A newer hub that delivered ask_pending=true and then omits it still withdraws stale state.
+        val newerRow = decisionTodo(freshness = "current").copy(
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = decisionSince,
+                asks = listOf(
+                    OwnerAsk(
+                        id = "todo:decision@$decisionSince",
+                        kind = "decision",
+                        home = "todo",
+                        round = decisionSince,
+                        risk = "open",
+                    ),
+                ),
+            ),
+        )
+        val withdrawn = CoreTaskRowWire(
+            id = "t1",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(newerRow, "assistant")
+        assertEquals(false, withdrawn.askPending)
+        assertNull(withdrawn.ask)
+        assertNull(withdrawn.needs)
+        assertNull(withdrawn.view?.asks)
+    }
+
+    @Test fun runAskNeedsAndViewAsksSurviveOmittedOrFalseAskPendingUntilNeedsClears() {
+        val runSince = "2026-12-29T06:00:00Z"
+        val runAsk = OwnerAsk(
+            id = "run:m1/s1@$runSince",
+            kind = "plan",
+            home = "run",
+            text = "Approve this plan?",
+        )
+        val previous = Todo(
+            id = "run_task",
+            title = "Approve plan",
+            origin = "dir-run",
+            directionId = "dir-run",
+            effectiveDirectionId = "dir-run",
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Plan, runSince),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = runSince,
+                asks = listOf(runAsk),
+            ),
+        )
+        val summary = CoreTaskRowWire(
+            id = "run_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            needs = CoreTaskNeedsWire(kind = "plan", since = runSince),
+        )
+
+        val omitted = summary.mergeInto(previous, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, omitted.needs?.kind)
+        assertEquals(listOf(runAsk), omitted.view?.asks)
+        val repeated = summary.mergeInto(omitted, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, repeated.needs?.kind)
+        assertEquals(listOf(runAsk), repeated.view?.asks)
+        assertFalse(summary.needsBoundedDetail(repeated, detailed = true))
+
+        val explicitFalse = summary.copy(askPending = false).mergeInto(previous, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, explicitFalse.needs?.kind)
+        assertEquals(listOf(runAsk), explicitFalse.view?.asks)
+
+        // The run ask's needs disappearing from a newer Core summary clears both needs and its run asks.
+        val resolvedNeeds = CoreTaskRowWire(
+            id = "run_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(omitted, "assistant")
+        assertNull(resolvedNeeds.needs)
+        assertNull(resolvedNeeds.view?.asks)
+
+        // Leaving Needs you also clears the run-level needs and asks.
+        val working = CoreTaskRowWire(
+            id = "run_task",
+            phase = CoreTaskPhase.Working,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(omitted, "assistant")
+        assertNull(working.needs)
+        assertNull(working.view?.asks)
+    }
+
+    @Test fun coreDetailAndNeedsKindSwitchKeepSameRoundDecisionRiskAndClearStaleAsks() {
+        val riskAsk = OwnerAsk(
+            id = "todo:decision@$decisionSince",
+            kind = "decision",
+            home = "todo",
+            round = decisionSince,
+            risk = "open",
+        )
+        val previous = Todo(
+            id = "risk_task",
+            title = "Drop legacy table",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            createdAt = decisionUpdatedAt,
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            freshness = "current",
+            askPending = true,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, decisionSince),
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Choose",
+                askedAt = decisionSince,
+                question = "Drop it?",
+                options = listOf(TodoDecisionOption(label = "Drop")),
+            ),
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = decisionSince,
+                asks = listOf(riskAsk),
+            ),
+        )
+        assertTrue(requiresDecisionDetailReview(previous))
+
+        val detailRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "ask_pending": true,
+              "needs": {"kind": "decision", "since": "$decisionSince"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince",
+                      "question": "Drop it?", "options": [{"label": "Drop"}]},
+              "supervision": {"supervisor": "main", "state": "needs_user"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val detailed = requireNotNull(mergeCoreTaskDetail(previous, detailRaw, "assistant"))
+        assertEquals(listOf(riskAsk), detailed.view?.asks)
+        assertEquals("open", detailed.view?.asks?.single()?.risk)
+        assertTrue(requiresDecisionDetailReview(detailed))
+
+        // A run ask becoming the summary's top need switches needs.kind while the same decision round stays open.
+        val switched = CoreTaskRowWire(
+            id = "risk_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "plan", since = "2026-12-29T06:00:00Z"),
+        ).mergeInto(detailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, switched.needs?.kind)
+        assertEquals("decide", switched.ask?.outcome)
+        assertEquals(listOf(riskAsk), switched.view?.asks)
+        assertEquals("open", switched.view?.asks?.single()?.risk)
+        assertTrue(requiresDecisionDetailReview(switched))
+
+        val switchedDetailRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "ask_pending": true,
+              "needs": {"kind": "plan", "since": "2026-12-29T06:00:00Z"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince",
+                      "question": "Drop it?", "options": [{"label": "Drop"}]},
+              "supervision": {"supervisor": "main", "state": "needs_user"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val switchedDetail = requireNotNull(mergeCoreTaskDetail(detailed, switchedDetailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, switchedDetail.needs?.kind)
+        assertEquals(listOf(riskAsk), switchedDetail.view?.asks)
+        assertTrue(requiresDecisionDetailReview(switchedDetail))
+
+        // A new decision round or a closed task still clears the stale risk ask.
+        val nextRound = CoreTaskRowWire(
+            id = "risk_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "decision", since = "2026-12-29T06:00:00Z"),
+        ).mergeInto(detailed, "assistant")
+        assertNull(nextRound.ask)
+        assertNull(nextRound.view?.asks)
+
+        val closed = CoreTaskRowWire(
+            id = "risk_task",
+            phase = CoreTaskPhase.Done,
+            doneAt = decisionUpdatedAt,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(detailed, "assistant")
+        assertNull(closed.view?.asks)
+        assertNull(closed.ask)
+    }
+
+    @Test fun coreDetailOmittingAskPendingPreservesSameRoundRiskAndLaterWithdrawsClears() {
+        val riskAsk = OwnerAsk(
+            id = "todo:decision@$decisionSince",
+            kind = "decision",
+            home = "todo",
+            round = decisionSince,
+            risk = "open",
+        )
+        fun decisionRow() = Todo(
+            id = "risk_task",
+            title = "Drop legacy table",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            createdAt = decisionUpdatedAt,
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            freshness = "current",
+            askPending = true,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, decisionSince),
+            ask = TodoAsk(outcome = "decide", verdict = "Choose", askedAt = decisionSince, question = "Drop it?"),
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = decisionSince,
+                asks = listOf(riskAsk),
+            ),
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt",
+              "needs": {"kind": "decision", "since": "$decisionSince"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince", "question": "Drop it?"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val detailed = requireNotNull(mergeCoreTaskDetail(decisionRow(), detailRaw, "assistant"))
+        assertEquals(true, detailed.askPending)
+        assertEquals("decide", detailed.ask?.outcome)
+        assertEquals(CoreTaskNeedsKind.Decision, detailed.needs?.kind)
+        assertEquals(listOf(riskAsk), detailed.view?.asks)
+        assertEquals("open", detailed.view?.asks?.single()?.risk)
+        assertTrue(requiresDecisionDetailReview(detailed))
+
+        val askOnlyRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt",
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince", "question": "Drop it?"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val askOnly = requireNotNull(mergeCoreTaskDetail(decisionRow(), askOnlyRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Decision, askOnly.needs?.kind)
+        assertEquals(listOf(riskAsk), askOnly.view?.asks)
+        assertTrue(requiresDecisionDetailReview(askOnly))
+
+        val endedRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val ended = requireNotNull(mergeCoreTaskDetail(detailed, endedRaw, "assistant"))
+        assertNull(ended.ask)
+        assertEquals(false, ended.askPending)
+        assertNull(ended.needs)
+        assertNull(ended.view?.asks)
+
+        val withdrawn = CoreTaskRowWire(
+            id = "risk_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(detailed, "assistant")
+        assertEquals(false, withdrawn.askPending)
+        assertNull(withdrawn.ask)
+        assertNull(withdrawn.needs)
+        assertNull(withdrawn.view?.asks)
+    }
+
+    @Test fun needsKindShiftKeepsRiskAskAndDedupesDetailRechecks() {
+        val riskAsk = OwnerAsk(
+            id = "todo:decision@$decisionSince",
+            kind = "decision",
+            home = "todo",
+            round = decisionSince,
+            risk = "open",
+        )
+        val previous = Todo(
+            id = "risk_task",
+            title = "Drop legacy table",
+            origin = "main",
+            directionId = "main",
+            effectiveDirectionId = "main",
+            createdAt = decisionUpdatedAt,
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            freshness = "current",
+            askPending = true,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, decisionSince),
+            ask = TodoAsk(outcome = "decide", verdict = "Choose", askedAt = decisionSince, question = "Drop it?"),
+            supervision = Supervision(supervisor = "main", state = "needs_user"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = decisionSince,
+                asks = listOf(riskAsk),
+            ),
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "ask_pending": true,
+              "needs": {"kind": "decision", "since": "$decisionSince"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince", "question": "Drop it?"},
+              "supervision": {"supervisor": "main", "state": "needs_user"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val detailed = requireNotNull(mergeCoreTaskDetail(previous, detailRaw, "assistant"))
+        val runSince = "2026-12-29T06:00:00Z"
+        val switchedWire = CoreTaskRowWire(
+            id = "risk_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "plan", since = runSince),
+        )
+        val switched = switchedWire.mergeInto(detailed, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, switched.needs?.kind)
+        assertEquals("decide", switched.ask?.outcome)
+        assertEquals(listOf(riskAsk), switched.view?.asks)
+        assertEquals("open", switched.view?.asks?.single()?.risk)
+        assertTrue(requiresDecisionDetailReview(switched))
+        assertFalse(switchedWire.needsBoundedDetail(switched, detailed = true))
+
+        val repeated = switchedWire.mergeInto(switched, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, repeated.needs?.kind)
+        assertEquals(listOf(riskAsk), repeated.view?.asks)
+        assertFalse(switchedWire.needsBoundedDetail(repeated, detailed = true))
+
+        val switchedDetailRaw = raw(
+            """
+            {
+              "id": "risk_task", "title": "Drop legacy table", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "ask_pending": true,
+              "needs": {"kind": "plan", "since": "$runSince"},
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$decisionSince", "question": "Drop it?"},
+              "supervision": {"supervisor": "main", "state": "needs_user"},
+              "origin": "main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val switchedDetail = requireNotNull(mergeCoreTaskDetail(switched, switchedDetailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, switchedDetail.needs?.kind)
+        assertEquals(listOf(riskAsk), switchedDetail.view?.asks)
+        assertTrue(requiresDecisionDetailReview(switchedDetail))
+        assertFalse(switchedWire.needsBoundedDetail(switchedDetail, detailed = true))
+
+        val omittedWire = switchedWire.copy(askPending = null)
+        val omitted = omittedWire.mergeInto(switched, "assistant")
+        assertEquals(CoreTaskNeedsKind.Plan, omitted.needs?.kind)
+        assertNull(omitted.ask)
+        assertNull(omitted.view?.asks)
+    }
+
+    @Test fun coreDetailReconcilesRunAndStepAsksByNeedsKindAndRound() {
+        val runSince = "2026-12-29T05:00:00Z"
+        val runAsk = OwnerAsk(id = "run:m1/s1@$runSince", kind = "plan", home = "run", text = "Approve?")
+        val previous = Todo(
+            id = "run_task",
+            title = "Approve plan",
+            origin = "dir-run",
+            directionId = "dir-run",
+            effectiveDirectionId = "dir-run",
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Plan, runSince),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = runSince,
+                asks = listOf(runAsk),
+            ),
+        )
+        val detailRaw = raw(
+            """
+            {
+              "id": "run_task", "title": "Approve plan", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "needs": {"kind": "plan", "since": "$runSince"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val detailed = requireNotNull(mergeCoreTaskDetail(previous, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, detailed.needs?.kind)
+        assertEquals(listOf(runAsk), detailed.view?.asks)
+        val planWire = CoreTaskRowWire(
+            id = "run_task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            needs = CoreTaskNeedsWire(kind = "plan", since = runSince),
+        )
+        assertFalse(planWire.needsBoundedDetail(detailed, detailed = true))
+
+        val questionSince = "2026-12-29T06:00:00Z"
+        val changedRaw = raw(
+            """
+            {
+              "id": "run_task", "title": "Approve plan", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "needs": {"kind": "question", "since": "$questionSince"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val changed = requireNotNull(mergeCoreTaskDetail(detailed, changedRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Question, changed.needs?.kind)
+        assertNull(changed.view?.asks)
+        assertFalse(
+            CoreTaskRowWire(
+                id = "run_task",
+                phase = CoreTaskPhase.NeedsYou,
+                updatedAt = decisionUpdatedAt,
+                needs = CoreTaskNeedsWire(kind = "question", since = questionSince),
+            ).needsBoundedDetail(changed, detailed = true),
+        )
+
+        val nextPlanSince = "2026-12-29T06:30:00Z"
+        val advancedRaw = raw(
+            """
+            {
+              "id": "run_task", "title": "Approve plan", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "needs": {"kind": "plan", "since": "$nextPlanSince"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val advanced = requireNotNull(mergeCoreTaskDetail(detailed, advancedRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Plan, advanced.needs?.kind)
+        assertEquals(nextPlanSince, advanced.needs?.since)
+        assertNull(advanced.view?.asks)
+
+        val refreshedAsk = runAsk.copy(id = "run:m1/s1@$nextPlanSince")
+        val refreshed = requireNotNull(
+            mergeCoreTaskDetail(
+                detailed.copy(view = detailed.view?.copy(asks = listOf(refreshedAsk))),
+                advancedRaw,
+                "assistant",
+            ),
+        )
+        assertEquals(listOf(refreshedAsk), refreshed.view?.asks)
+
+        val stepSince = "2026-12-29T05:30:00Z"
+        val stepRunAsk = OwnerAsk(
+            id = "step:todo_sb2/run:m1/s-guide@$stepSince",
+            kind = "question",
+            home = "run",
+            text = "Which guide?",
+        )
+        val stepRunPrevious = Todo(
+            id = "step_run_task",
+            title = "Pick guide",
+            origin = "dir-run",
+            updatedAt = decisionUpdatedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = false,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Question, stepSince),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.AgentAsks,
+                since = stepSince,
+                asks = listOf(stepRunAsk),
+            ),
+        )
+        val stepRunDetailRaw = raw(
+            """
+            {
+              "id": "step_run_task", "title": "Pick guide", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "needs": {"kind": "question", "since": "$stepSince"},
+              "origin": "dir-run", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val stepRunDetailed = requireNotNull(mergeCoreTaskDetail(stepRunPrevious, stepRunDetailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Question, stepRunDetailed.needs?.kind)
+        assertEquals(listOf(stepRunAsk), stepRunDetailed.view?.asks)
+    }
+
+    @Test fun stepDecisionAskSurvivesOmittedOrFalseAskPendingAcrossLegacyNarrowAndDetail() {
+        val stepAskedAt = "2026-12-29T05:08:00Z"
+        val stepAsk = OwnerAsk(
+            id = "step:todo_ad2/todo:decision@$stepAskedAt",
+            kind = "decision",
+            home = "todo",
+            round = stepAskedAt,
+            risk = "open",
+        )
+        fun legacyRow() = Todo(
+            id = "todo_ad1",
+            title = "Plan the Kyoto stay",
+            origin = "conv_main",
+            directionId = "conv_main",
+            effectiveDirectionId = "conv_main",
+            updatedAt = decisionUpdatedAt,
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = stepAskedAt,
+                asks = listOf(stepAsk),
+            ),
+        )
+        val narrow = CoreTaskRowWire(
+            id = "todo_ad1",
+            title = "Plan the Kyoto stay",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+            needs = CoreTaskNeedsWire(kind = "decision", since = stepAskedAt),
+            origin = "conv_main",
+        )
+        val merged = narrow.mergeInto(legacyRow(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, merged.needs?.kind)
+        assertEquals(listOf(stepAsk), merged.view?.asks)
+        assertEquals("open", merged.view?.asks?.single()?.risk)
+        assertFalse(narrow.needsBoundedDetail(merged, detailed = true))
+
+        val repeated = narrow.mergeInto(merged, "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, repeated.needs?.kind)
+        assertEquals(listOf(stepAsk), repeated.view?.asks)
+        assertFalse(narrow.needsBoundedDetail(repeated, detailed = true))
+
+        val explicitFalse = narrow.copy(askPending = false).mergeInto(legacyRow(), "assistant")
+        assertEquals(CoreTaskNeedsKind.Decision, explicitFalse.needs?.kind)
+        assertEquals(listOf(stepAsk), explicitFalse.view?.asks)
+
+        val detailRaw = raw(
+            """
+            {
+              "id": "todo_ad1", "title": "Plan the Kyoto stay", "phase": "needs_you",
+              "updated_at": "$decisionUpdatedAt", "needs": {"kind": "decision", "since": "$stepAskedAt"},
+              "origin": "conv_main", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val detailed = requireNotNull(mergeCoreTaskDetail(merged, detailRaw, "assistant"))
+        assertEquals(CoreTaskNeedsKind.Decision, detailed.needs?.kind)
+        assertEquals(listOf(stepAsk), detailed.view?.asks)
+        assertEquals("open", detailed.view?.asks?.single()?.risk)
+        assertFalse(narrow.needsBoundedDetail(detailed, detailed = true))
+
+        val ended = CoreTaskRowWire(
+            id = "todo_ad1",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(detailed, "assistant")
+        assertNull(ended.needs)
+        assertNull(ended.view?.asks)
+
+        val working = CoreTaskRowWire(
+            id = "todo_ad1",
+            phase = CoreTaskPhase.Working,
+            updatedAt = decisionUpdatedAt,
+        ).mergeInto(detailed, "assistant")
+        assertNull(working.needs)
+        assertNull(working.view?.asks)
+    }
+
+    @Test fun olderHubDetailOmittingAskClearsStaleNeedsAndStaysDeduped() {
+        val askedAt = "2026-12-29T05:08:00Z"
+        val riskAsk = OwnerAsk(
+            id = "todo:decision@$askedAt",
+            kind = "decision",
+            home = "todo",
+            round = askedAt,
+            risk = "open",
+        )
+        val olderRow = Todo(
+            id = "old_hub",
+            title = "Older hub task",
+            origin = "dir-old",
+            directionId = "dir-old",
+            effectiveDirectionId = "dir-old",
+            createdAt = askedAt,
+            updatedAt = askedAt,
+            phase = CoreTaskPhase.NeedsYou,
+            askPending = null,
+            needs = CoreTaskNeeds(CoreTaskNeedsKind.Decision, askedAt),
+            ask = TodoAsk(outcome = "decide", verdict = "Choose", askedAt = askedAt, question = "Proceed?"),
+            view = TodoSummary(
+                phase = TodoPhase.NeedsYou,
+                section = TodoListSection.NeedsYou,
+                reason = TodoReason.OwnerDecides,
+                since = askedAt,
+                asks = listOf(riskAsk),
+            ),
+        )
+        val activeAskOnlyRaw = raw(
+            """
+            {
+              "id": "old_hub", "title": "Older hub task", "phase": "needs_you", "updated_at": "$askedAt",
+              "ask": {"outcome": "decide", "verdict": "Choose", "asked_at": "$askedAt", "question": "Proceed?"},
+              "origin": "dir-old", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val active = requireNotNull(mergeCoreTaskDetail(olderRow, activeAskOnlyRaw, "assistant"))
+        assertNull(active.askPending)
+        assertEquals("decide", active.ask?.outcome)
+        assertEquals(CoreTaskNeedsKind.Decision, active.needs?.kind)
+        assertEquals(listOf(riskAsk), active.view?.asks)
+        assertTrue(requiresDecisionDetailReview(active))
+
+        val endedRaw = raw(
+            """
+            {
+              "id": "old_hub", "title": "Older hub task", "phase": "needs_you", "updated_at": "$askedAt",
+              "origin": "dir-old", "agents": []
+            }
+            """.trimIndent(),
+        )
+        val ended = requireNotNull(mergeCoreTaskDetail(olderRow, endedRaw, "assistant"))
+        assertNull(ended.ask)
+        assertEquals(false, ended.askPending)
+        assertNull(ended.needs)
+        assertNull(ended.view?.asks)
+
+        val olderWire = CoreTaskRowWire(
+            id = "old_hub",
+            title = "Older hub task",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = askedAt,
+            origin = "dir-old",
+        )
+        val polled = olderWire.mergeInto(ended, "assistant")
+        assertNull(polled.ask)
+        assertNull(polled.needs)
+        assertNull(polled.view?.asks)
+        assertFalse(olderWire.needsBoundedDetail(ended, detailed = true))
+        assertFalse(olderWire.needsBoundedDetail(polled, detailed = true))
+        assertFalse(olderWire.needsBoundedDetail(active, detailed = true))
     }
 
     private fun view(
