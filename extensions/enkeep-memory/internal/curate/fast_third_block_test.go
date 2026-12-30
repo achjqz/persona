@@ -194,6 +194,31 @@ func TestFastRestartReadsUnseenStatementWithoutEnableTransition(t *testing.T) {
 	}
 }
 
+func TestFastForwardedContentNeverEntersPending(t *testing.T) {
+	c, st, m, _, _ := newFastOwnerCurator(t, norm.Me, "[转达原话] The report should end after the result.")
+	n, err := c.RunFast(context.Background())
+	if err != nil || n != 0 || m.calls != 0 {
+		t.Fatalf("relayed line admitted: n=%d calls=%d err=%v", n, m.calls, err)
+	}
+	for _, e := range st.S.Entries {
+		if entry.FastHotDay(e) != "" {
+			t.Fatalf("relayed entry %s received pending marker", e.ID)
+		}
+	}
+
+	reported := &entry.Entry{
+		Facet: entry.Interaction, Type: "rule",
+		Evidence: []entry.Evidence{{
+			Source: entry.SrcAssistant, Ref: "chats/persona-1", Day: "2026-11-09",
+			Who: entry.WhoSelf, Role: "user", Reported: true,
+			Authority: entry.AuthReportedByOther, Quote: "Forwarded requirement",
+		}},
+	}
+	if fastEntryIsVerifiedRequirement(&store.State{}, "chats/persona-1", "2026-11-09", reported) {
+		t.Fatal("reported/forwarded evidence passed the verified-owner pending gate")
+	}
+}
+
 func TestFastEntryRejectsUnverifiedEvidenceEvenForRuleShape(t *testing.T) {
 	const day = "2026-11-09"
 	e := &entry.Entry{
