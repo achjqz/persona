@@ -272,6 +272,7 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 		// do not preempt later model curation; model-assisted paths fall back to L0 tags
 		// only when the model omits them.
 		ar := accountFromEntryWithPolicyOpts(s, st, e, "", asOf, pol, false)
+		recordSuggestion(e, "", "", "")
 		if ar.Tombstoned {
 			res.Skipped++
 			return
@@ -444,6 +445,10 @@ func Map(ctx context.Context, st *store.State, s *State, opt MapOptions) (*MapRe
 				continue
 			}
 			handled[e.ID] = true
+			// Clear any previous occurrence's suggestion before branching.
+			// attach/new/skip below replace this with the actual judgment; early
+			// continues must not leave a stale destination visible.
+			recordSuggestion(e, "", "", "")
 			switch m.Action {
 			case "skip":
 				if !opt.ReadOnlyEntries {
