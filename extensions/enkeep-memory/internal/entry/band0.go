@@ -65,21 +65,6 @@ func HasDirectSelfCorrection(e *Entry) bool {
 	return false
 }
 
-// IsCorrectionForCount reports whether an entry has the pre-relaxation
-// correction meaning used by violation counts, hard promotion and weekly
-// reports: an explicit correction type, or a pending marker that also passes
-// the Band 0 correction/durable gate. passesBand0Gate must come from the
-// store-aware accessor for cold entries.
-func IsCorrectionForCount(e *Entry, passesBand0Gate bool) bool {
-	if e == nil {
-		return false
-	}
-	if strings.EqualFold(strings.TrimSpace(e.Type), "correction") {
-		return true
-	}
-	return FastHotDay(e) != "" && passesBand0Gate
-}
-
 // IsDurableEntry reports whether e carries the explicit "durable" flag.
 func IsDurableEntry(e *Entry) bool {
 	if e == nil {

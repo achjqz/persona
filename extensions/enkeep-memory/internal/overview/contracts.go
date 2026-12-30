@@ -105,7 +105,7 @@ func contractCandidates(st *store.State, cutoff string) []*entry.Entry {
 		if entry.CoveredBy(e) != "" || slices.Contains(e.Flags, flagNoAutoMerge) {
 			continue
 		}
-		fastHot := entry.IsCorrectionForCount(e, st.EntryPassesBand0SecondaryGate(e))
+		fastHot := st.EntryIsCorrectionForCount(e)
 		owned := isUserOwned(e)
 		guardrail := entry.IsGuardrailExempt(e)
 		confirmedSeed := isConfirmedSeed(e)

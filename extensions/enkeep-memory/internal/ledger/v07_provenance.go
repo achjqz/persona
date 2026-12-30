@@ -189,7 +189,7 @@ func visitHotClassMemberLeaves(st *store.State, cls *entry.Entry, fn func(classL
 			continue
 		}
 		isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
-			entry.IsCorrectionForCount(m, st.EntryPassesBand0SecondaryGate(m))
+			st.EntryIsCorrectionForCount(m)
 		for _, ev := range st.EntryEvidence(m) {
 			if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
 				continue
@@ -554,7 +554,7 @@ func ViolationRouteV07(st *store.State, roots []string, asOfDay string) (events 
 	inWindow := map[string]bool{}
 	for _, leaf := range leaves {
 		isCorr := (leaf.Facet == entry.Interaction || leaf.Facet == entry.Tools) &&
-			entry.IsCorrectionForCount(leaf, st.EntryPassesBand0SecondaryGate(leaf))
+			st.EntryIsCorrectionForCount(leaf)
 		if !isCorr {
 			continue
 		}

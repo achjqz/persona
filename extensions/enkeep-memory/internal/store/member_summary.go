@@ -867,7 +867,7 @@ func buildOverviewMemberSummary(st *State, hot map[string]bool, root *entry.Entr
 				}
 			}
 			isCorrViol := (x.Facet == entry.Interaction || x.Facet == entry.Tools) &&
-				entry.IsCorrectionForCount(x, st.EntryPassesBand0SecondaryGate(x))
+				st.EntryIsCorrectionForCount(x)
 			if isCorrViol {
 				for _, ev := range xEvs {
 					if ev.Day == "" || entry.IsExcludedOwnerQuoteAllowSeed(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {
@@ -965,7 +965,7 @@ func buildLedgerMemberSummary(st *State, hot map[string]bool, root *entry.Entry,
 				continue
 			}
 			isCorr := (m.Facet == entry.Interaction || m.Facet == entry.Tools) &&
-				entry.IsCorrectionForCount(m, st.EntryPassesBand0SecondaryGate(m))
+				st.EntryIsCorrectionForCount(m)
 			seenLeafKey := map[string]bool{}
 			for _, ev := range st.EntryEvidence(m) {
 				if !entry.IsOwnerQuote(ev, st.QuoteHint(ev.Ref), entry.ProfileDefault) {

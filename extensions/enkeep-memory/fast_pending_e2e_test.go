@@ -147,6 +147,30 @@ func TestFastRequirementReachesCorrectionListFromRealTool(t *testing.T) {
 	if action, _ := mapped.Items[0].Suggestion["action"].(string); action != "new" && action != "merge" {
 		t.Fatalf("unexpected suggestion action: %s", text)
 	}
+	beforeSave, _ := json.Marshal(mapped.Items[0].Suggestion)
+	a.c.St.Lock()
+	if err := a.c.St.Save(); err != nil {
+		a.c.St.Unlock()
+		t.Fatalf("save mapped entry: %v", err)
+	}
+	a.c.St.Unlock()
+	a.c.Publish()
+	text, err = a.callTool(context.Background(), "enkeep_correction_list", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Items []struct {
+			Suggestion map[string]any `json:"suggestion"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(text), &saved); err != nil || len(saved.Items) == 0 {
+		t.Fatalf("decode saved list: %v\n%s", err, text)
+	}
+	afterSave, _ := json.Marshal(saved.Items[0].Suggestion)
+	if string(beforeSave) != string(afterSave) {
+		t.Fatalf("suggestion changed across save: before=%s after=%s", beforeSave, afterSave)
+	}
 	if mappedRuleID == "" {
 		t.Fatal("daily map did not create or attach a ledger rule")
 	}

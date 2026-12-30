@@ -1262,9 +1262,6 @@ func mergeOverlayEntry(old, e *entry.Entry, day string, fastHot bool, filteredOb
 	if entry.IsDurableEntry(e) && !entry.IsDurableEntry(old) {
 		old.Flags = append(old.Flags, "durable")
 	}
-	// Map suggestions are recomputable: an overlay that does not carry one must
-	// not leave a stale suggestion from an earlier occurrence in place.
-	old.MapSuggestion = e.MapSuggestion
 	old.MergeCategories(e)
 	old.MergeLeverage(e.Leverage)
 	if fastHot && day != "" {
