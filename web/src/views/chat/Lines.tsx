@@ -262,7 +262,7 @@ function RecapChip({ items }: { items: Item[] }) {
         <Icon name="chevronRight" size={12} stroke={2.2} className="shrink-0 text-ink-3" />
       </button>
       {open && (
-        <OverlayBoundary>
+        <OverlayBoundary open onClose={() => setOpen(false)}>
           <Suspense fallback={null}>
             <RecapDrawer items={items} open onClose={() => setOpen(false)} />
           </Suspense>
