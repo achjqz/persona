@@ -1622,11 +1622,21 @@ it isn't in `PersonaTests`; the Apple CI script runs its SwiftPM tests separatel
 - Package code must build with Foundation only: no SwiftUI / UIKit imports, App `Theme` or `AppModel`. Design-system source checks (`TokenRatchetTests`, etc.) don't scan it.
 - The package declares macOS 15, so its test bundle also loads on a macOS 15 host without a target override. To check that deployment target from a newer Apple-silicon Mac, use a separate build folder: `swift test --scratch-path /tmp/personakit-macos15 -Xswiftc -target -Xswiftc arm64-apple-macosx15.0` (use `x86_64-apple-macosx15.0` on Intel). `scripts/test/test_apple_ci.py` guards the macOS floors of all tracked local Swift packages.
 
+**PersonaSettings** (`apple/Packages/PersonaSettings`, #49264): the iOS and visionOS hosts pass the page's time zone and day
+into the Foundation-only field conversions. Run `swift test --package-path apple/Packages/PersonaSettings -Xswiftc
+-warnings-as-errors` on macOS or Linux for date, time, range and choice tests. The lean build includes this package;
+Watch, widgets and share extensions do not use it. `ExtensionFormV18Tests` checks the host's model bindings on iOS.
+
 **PersonaWire** (`apple/Packages/PersonaWire`, #7895): the Foundation-only wire layer every app target links, the watch,
 widgets and extensions included. Its tests run with `xcrun swift test --package-path apple/Packages/PersonaWire -Xswiftc
 -warnings-as-errors`, as the `packages` lane of `scripts/ci/apple.sh` runs them (#12734). The flag on the command line also
 applies to a package's dependencies, so PersonaWire must build without warnings for any package that depends on it to pass
 the same flag; a file inside the package never imports `PersonaWire` itself.
+
+**PersonaAppCore** (`apple/Packages/PersonaAppCore`, #49263): the iOS and Vision apps share refresh scheduling. The lean
+build includes it; the watch and extensions do not. Run `swift test --package-path apple/Packages/PersonaAppCore -Xswiftc
+-warnings-as-errors` for the pure tests. Run `SessionRefreshTests` and `SessionHintsInSightTests` in `PersonaTests` for
+list integration and `TodoCacheTests` for publication after writes and hub changes.
 
 **PersonaCore** (`apple/Packages/PersonaCore`, #6871): the iOS-only binding of the shared Rust continuity core. Run
 `native/app-core/scripts/build-apple.sh` before XcodeGen / package resolution, then `xcrun swift test --package-path
