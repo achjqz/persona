@@ -291,6 +291,16 @@ func (a *app) waitWirePlacesIdle(t *testing.T) {
 	t.Fatal("timed out waiting for wire places worker to become idle")
 }
 
+// TestAllFiveWithdrawalEntriesImmediateZeroLeakAndNoInFlightBackfill verifies
+// all five withdrawal entry groups via their real entry points:
+//  1. mark_wrong
+//  2. delete/forget
+//  3. sensitive category addition + same-snapshot ExitQuarantine toggle
+//  4. ledger retire + ledger pause (demote) via v4Action
+//  5. contact removal (people:remove:) + portrait rejection (portrait:reject:) via v4Action
+//
+// plus an end-to-end in-flight pool build invalidated via invalidateMemoryCaches
+// (ensuring ClearPagePoolCache() prevents stale backfill).
 func TestAllFiveWithdrawalEntriesImmediateZeroLeakAndNoInFlightBackfill(t *testing.T) {
 	memsrc.ClearPagePoolCache()
 	t.Cleanup(memsrc.ClearPagePoolCache)
@@ -661,14 +671,3 @@ func TestWarmPoolWithExitQuarantineZeroSecondaryBuildAfterWarmup(t *testing.T) {
 		}
 	}
 }
-
-// TestAllFiveWithdrawalEntriesImmediateZeroLeakAndNoInFlightBackfill verifies
-// all five withdrawal entry groups via their real entry points:
-//  1. mark_wrong
-//  2. delete/forget
-//  3. sensitive category addition + same-snapshot ExitQuarantine toggle
-//  4. ledger retire + ledger pause (demote) via v4Action
-//  5. contact removal (people:remove:) + portrait rejection (portrait:reject:) via v4Action
-//
-// plus an end-to-end in-flight pool build invalidated via invalidateMemoryCaches
-// (ensuring ClearPagePoolCache() prevents stale backfill).
