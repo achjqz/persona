@@ -1,4 +1,3 @@
-import { navExtractIndexProse, safeSliceUtf16, boundNavAnswerText } from "./navigation-prose.js";
 import { isMemoryNote, memoryPrompt } from "../../runtime-sdk/lib/assistant-memory.js";
 import { AGY_RULE_MAX_BYTES } from "./policy.js";
 import { execFile } from "node:child_process";
@@ -43,17 +42,7 @@ import {
 } from "./start-gate.js";
 import{createTurnLiveTracker,turnOutputTokensFromSteps,turnRetryFromSteps}from"./live-tps.js";import{createSessionStateStore}from"./session-state.js";import{createPendingModels,PENDING_MODEL}from"./pending-model.js";import{createSummaryStateStore,isAgentIntroducedHead,isOrcaWorkerHead,isScheduledHead,resolveEffectiveContextWindow}from"./summary-db.js";import{createFileVersions}from"./file-versions.js";import{fileMtimeMs,historyMs,scanBrainIds}from"./history.js";import{nonDaemonShell,backgroundNotice,backgroundRow,backgroundStart,extractBackground,isFailedPlannerStep,isServerRestartNotice,toolName}from"./background.js";import{daemonBinary,mcpServers,contextOpening}from"./compat.js";import{MCP_SERVER_NAMES,wirePackageName}from"../../runtime-sdk/lib/compat.js";import{createHash,randomBytes}from"node:crypto";import{closeSync,constants,existsSync,fstatSync,lstatSync,mkdirSync,openSync,readdirSync,readFileSync,readSync,realpathSync,rmSync,statSync,writeFileSync}from"node:fs";import{homedir}from"node:os";import{isAbsolute,basename,join,resolve}from"node:path";import"node:sqlite";import{setTimeout as delay}from"node:timers/promises";import{pathToFileURL}from"node:url";import{createRuntime,installCurrent,interactionId,isPagePrompt,page,RpcError,snippet,summaryOf,verifyPackage}from"../../runtime-sdk/index.js";import{isAssistantDir,stateDir}from"../../runtime-sdk/lib/identity.js";import{AgyAcpClient,isPidDead,sanitizeCancelToken,sweepOrphanLaunchDirs}from"./acp.js";import{createCompatProbe,incompatibleError}from"./probe.js";import{readMediaImage}from"./media.js";import{discoverModels,EFFORT_SUFFIX,findConfiguredModel,isOrchestratorModel,mapModels,SIGNIN_TIMEOUT}from"./models.js";import{acpErrorLog,acpModelId,isAuthenticationRequired,isInlineMediaBudgetError,isInterruptedErrorText,nativeErrorStep,streamedErrorInfo,streamedNotFound}from"./errors.js";import{clearMediaBudget,GUARD_PLUGIN}from"./media-guard.js";import{credentialStampReader}from"./sign-in.js";import { usageAccountFromQuota } from "./usage.js";
 import { createUsageWindows } from "./usage-windows.js";
-import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,parsePolicyVersion,POLICY_DIR_NAME,policyDigest,policyDirOf,policyDirsOf,policyTemplateKey,readPolicy,readPolicyMeta,removePolicy,splitPolicyChunks,splitPolicyNotes,SUPERVISION_ERROR_CODE,sweepOrphanPolicies,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxKnowledgeReadAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{HUGE_TRANSCRIPT_READ_BYTES,agyModeToPersona,applyHandoffIdentities,captureTranscriptCursor,cleanAssistantText,cleanUserText,clearCheckpointIndexes,clearExtOutputSizeCache,clearItemsStateCache,completedReply,repeatedStreamTimeout,stalledContextError,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,getCachedTranscriptSteps,getCheckpointIndex,getTranscriptRawCheckpoints,hasCachedItems,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,insertTurnDuration,isCompactCommand,isObservedWake,isUpdateStepsTool,itemWeight,itemsStateCacheStats,LABEL,LIVE_TOOL_USE_ID,MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,markImmutableSteps,hasExternalOutput,nativeWorking,normalizePriority,personaModeToAgy,pinPagingBrain,promoteWorkCtrl,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readCheckpointSliceAsync,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,releaseColdTranscriptCaches,rememberObservedWake,RUNTIME,saveCheckpointIndex,isSilentFinishTailNoise,silentFinishDisposition,captureStepIds,STEP_IDENTITY,copyStepSymbols,handoffReceiptKey,rememberHandoffIdentities,stepIdentity,stepWeight,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,transcriptState,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",SIGN_IN_ERROR="agy reported a sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",HISTORY_EPOCH=".persona-history-epoch",STEERED_INPUTS=".persona-steered-inputs",SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",PERSONA_TITLE=".persona-title",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}
-const AGY_FAILED_STEP_STATUSES = new Set(["ERROR", "CANCELLED", "CANCELED", "CORTEX_STEP_STATUS_ERROR", "CORTEX_STEP_STATUS_CANCELLED", "CORTEX_STEP_STATUS_CANCELED"]);
-function isPlannerErrorStepMeta(step) {
-  if (step?.type !== "PLANNER_RESPONSE") return false;
-  const status = String(step.status ?? "").trim().toUpperCase();
-  return status === "ERROR" || status === "CORTEX_STEP_STATUS_ERROR" ||
-    (typeof step.error === "string" ? step.error !== "" : step.error != null && step.error !== "");
-}
-function stepStatusFailed(step) {
-  return AGY_FAILED_STEP_STATUSES.has(String(step?.status ?? "").trim().toUpperCase()) || isPlannerErrorStepMeta(step);
-}
+import{API_KEY_METHOD,discoverProviderModels,geminiKeyMode,redactLog}from"./provider.js";import{AgyAcpPool,isNativeOAuthChannel,NativeOAuthRecovery,NATIVE_UNSET,normalizeChannel}from"./pool.js";import{isPolicyDir,parsePolicyVersion,POLICY_DIR_NAME,policyDigest,policyDirOf,policyDirsOf,policyTemplateKey,readPolicy,readPolicyMeta,removePolicy,splitPolicyChunks,splitPolicyNotes,SUPERVISION_ERROR_CODE,sweepOrphanPolicies,syncPolicy}from"./policy.js";import{buildInboxAgyArgs,GUEST_POLICY_ERROR_CODE,INBOX_ORIGIN,INBOX_PERMISSION_MODES,INBOX_POLICY_ERROR_CODE,isGuestToolAllowed,isInboxKnowledgeReadAllowed,isInboxOwnStepsReadAllowed,isInboxPersonaMcpAllowed,isInboxPersonaMcpEnvelope,isInboxToolPermissionDenied,isIsolatedPersonaMcpSchemaReadAllowed,normalizeGuestPolicy,normalizeInboxPolicy,removeInboxSettings,SAFE_TOKEN_RE,writeGuestSettings,writeInboxSettings}from"./inbox-policy.js";import{HUGE_TRANSCRIPT_READ_BYTES,MAX_ROLLING_TAIL_ENTRY_BYTES,MAX_ROLLING_WINDOW_BYTES,agyModeToPersona,captureTranscriptCursor,cleanAssistantText,cleanUserText,clearCheckpointIndexes,clearExtOutputSizeCache,clearItemsStateCache,collectTailExtFiles,completedReply,computeStepMeta,cutFrom,cutMatches,cutNeedsCheck,denseToSparse,extractNavItems,finalReplyStep,fitRollingTailEntry,foldBgSteps,incCutKey,incTailKey,inputStamp,keptSteps,maxNumericStepIndex,maxStepIndex,missingNativeTail,missingNativeTailFromMeta,nativeCutCacheKey,nativeCutKeyWithState,nativeCutState,nativeCutTranscriptKey,nativeHistoryKey,relevantStepEvidence,repeatedStreamTimeout,resolveProjectedHistory,sameBgSteps,sparseToDense,splitWindowItems,stalledContextError,stepEvidenceToTranscriptEvidence,tailKey,tailWindowSlideOffset,trimTailItems,tryCheckpointItemAsync as mapTryCheckpointItemAsync,tryCheckpointItemsAsync as mapTryCheckpointItemsAsync,externalOutputMetaOf,finishTurnDuration,forkReplyPosition,forkStepIndex,getCheckpointIndex,getTranscriptRawCheckpoints,hasCachedItems,hasCachedTranscript,hydrateExternalSizesAsync,hydrateExternalSizesSync,isCompactCommand,isUpdateStepsTool,itemsStateCacheStats,LABEL,LIVE_TOOL_USE_ID,MAX_TRANSCRIPT_CACHE_BYTES,abortErr,beginHighWork,clearPagingBrain,makeWorkCtrl,mapElicitationAnswer,mapElicitationRequest,mapPermissionToolCall,markImmutableSteps,plannerHasMoreCalls,hasExternalOutput,nativeWorking,normalizePriority,personaModeToAgy,pinPagingBrain,promoteWorkCtrl,lookupCachedItem,PREFIX,protectActiveTranscript,protectBrainDir,readTranscript,readTranscriptAsync,readTranscriptDeltaAsync,readTranscriptDeltaSync,releaseColdTranscriptCaches,rememberObservedWake,RUNTIME,saveCheckpointIndex,isSilentFinishTailNoise,silentFinishDisposition,captureStepIds,STEP_IDENTITY,copyStepSymbols,stepIdentity,stepsMaxSeq,stepsPrefixMatchesIds,stepsToItems,stepsToItemsAsync,stepsWeightRange,transcriptStateEvidence,transcriptStateFromEvidence,transcriptVersion,touchTranscriptRevision,verifiedTranscriptVersion,workspacePathOf}from"./map.js";const UNKNOWN_MODEL=/\bunknown model\b|\bmodel_not_found\b/i,SIGNED_IN_AGAIN="the Antigravity CLI signed in again",SIGN_IN_ERROR="agy reported a sign-in error",SIGNED_OUT=/\b(?:signed out|logged out|not signed in|not logged in|(?:log|sign)[ -]?in required|please (?:sign|log)[ -]?in|invalid_grant|re-?authenticat\w*|refresh[ _-]?token\b.*\b(?:expired|revoked|invalid)|(?:expired|revoked|invalid) refresh[ _-]?token|revoked\b.*\b(?:log[ -]?in|credentials?))\b/i,AUTO_REFUSAL_NOTICE="agy \u62D2\u7EDD\u4E86 Auto \u6A21\u5F0F\uFF0C\u5DF2\u6539\u7531 Persona \u81EA\u52A8\u6279\u51C6\u6743\u9650\u8BF7\u6C42",AUTO_MODE_REFUSAL=/\bauto(?:\s+mode)?\b.*\b(?:not available|unavailable|unsupported|disabled|not rolled out|sandbox)\b|\b(?:invalid|unknown|unsupported)\s+mode(?:\s*id)?\b/i,AGY_NO_AUTO_MODES=["default","acceptEdits","plan","bypassPermissions"],MODE_NOTICE_STEP="PERSONA_MODE_NOTICE",HISTORY_EPOCH=".persona-history-epoch",STEERED_INPUTS=".persona-steered-inputs",SESSION_MODE=".persona-permission-mode",SESSION_MODEL=".persona-model",PERSONA_DRIVEN=".persona-driven",PERSONA_TITLE=".persona-title",VALID_MODES=new Set(["default","acceptEdits","plan","auto","bypassPermissions"]),RUNTIME_ID_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/,LAUNCHER_RE=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/,PREFIX_RE=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,ASSISTANT_FOR_RE=/^[A-Za-z_][A-Za-z0-9_-]*$/,newToken=()=>randomBytes(4).toString("hex");function previewTitle(preview){const line=cleanUserText(preview).split(/\s*\n/)[0];if(/^Content of \S+:$/.test(line)||contextOpening(line))return"";const chars=[...line];return chars.length>60?chars.slice(0,60).join("").trimEnd()+"\u2026":chars.join("")}
 // A person's Stop is acknowledged once agy took the cancel, not when the turn finishes: the app unlocks at once and the
 // next status push settles the row. Programmatic callers (agent_interrupt, session.close, recovery) keep the full wait.
 const INTERACTIVE_INTERRUPT_SETTLE_MS = 450;
@@ -627,11 +616,10 @@ function flushDeferredSteer(turn) {
   clearLiveText(turn);
   return true;
 }
-// Close a live PLANNER_RESPONSE only once every known call on it has a result: keeps parallel siblings open on early
-// completion, while opening a fresh step for consecutive thoughtless/textless tool rounds (ACP has no round delimiter).
-function finishLiveTool(pid,turn,ex,upd){const err=upd.status==="failed",s=ex.step,out=Array.isArray(upd.content)?upd.content.map(b=>b?.type==="content"?b.content?.text||"":b?.text||"").filter(Boolean).join(`
-`):typeof upd.rawOutput=="string"?upd.rawOutput:upd.rawOutput&&typeof upd.rawOutput=="object"?JSON.stringify(upd.rawOutput):"",bg=upd.status!=="completed"&&!err&&!!backgroundNotice(out);if(ex.resultStep)ex.resultStep.status=bg?"RUNNING":err?"ERROR":"DONE",ex.resultStep.content=out,err?ex.resultStep.error=out||"Tool failed":delete ex.resultStep.error,markDirtySeq(pid,ex.resultStep.step_index+1);else{!bg&&turn.liveStep===s&&commitLiveText(pid,turn,!0)&&clearLiveText(turn);const r={[LIVE_TOOL_USE_ID]:ex.callId,step_index:ex.resIdx??turn.nextStepIndex++,type:"GENERIC",source:"MODEL",status:bg?"RUNNING":err?"ERROR":"DONE",created_at:new Date().toISOString(),content:out,...err?{error:out||"Tool failed"}:{}};let at=turn.liveSteps.length;for(;at>0&&turn.liveSteps[at-1].step_index>r.step_index;)at--;turn.liveSteps.splice(at,0,r),at<turn.liveSteps.length-1&&markDirtySeq(pid,r.step_index+1),ex.resultStep=r}if(![...turn.liveToolsById.values()].some(t=>t.step===s&&!t.resultStep)){s.status="DONE";if(turn.liveStep===s)turn.liveStep=null}!err&&isUpdateStepsTool(s.tool_calls?.[ex.idx]?.name)&&rt.sessionsChanged();const sfCall=s.tool_calls?.[ex.idx],sfDisp=silentFinishDisposition(sfCall?.name,sfCall?.args,out,err);if(sfDisp==="user")turn.silentFinishPromoted=!0,turn.silentFinishReady=!1;else if(sfDisp==="silent"&&!turn.silentFinishPromoted&&!turn.silentFinishInvalid)turn.silentFinishReady=!0;else if(sfDisp==="invalid")turn.silentFinishInvalid=!0,turn.silentFinishReady=!1;if(err)turn.silentFinishToolError=!0}
-function silentFinishTailNoiseSuppressed(rawId,turn,failure){return !!(turn&&turn.silentFinishReady&&!turn.silentFinishPromoted&&!turn.silentFinishToolError&&!turn.silentFinishInvalid&&failure&&isSilentFinishTailNoise(failure?.message)&&!turn.cancelled&&!turn.compactStopping&&!turn.steering&&!turn.hadBackground&&!permissionAsks.get(rawId)?.size&&![...turn.liveToolsById.values()].some(t=>!t.resultStep))}function recordLiveTool(pid,turn,upd){turn.toolActivity=!0;flushDeferredSteer(turn);commitLiveText(pid,turn,!0),clearLiveText(turn),turn.activeThoughtStep=null,turn.pendingThought="";const id=upd.toolCallId||`live-${turn.nextToolNum}`,ex=turn.liveToolsById.get(id),prev=ex?.step.tool_calls?.[ex.idx],name=upd._meta?.toolName||upd.name||upd.title||prev?.name||"tool",args=upd.rawInput||upd.input||prev?.args||{};if(ex)return ex.step.tool_calls[ex.idx]={[LIVE_TOOL_USE_ID]:ex.callId,name,args},markDirtySeq(pid,ex.step.step_index+1),ex;const callId=`live_call_${turn.seq}_${turn.nextToolNum++}`,call={[LIVE_TOOL_USE_ID]:callId,name,args},step=turn.liveStep?((turn.liveStep.tool_calls??=[]).push(call),markDirtySeq(pid,turn.liveStep.step_index+1),turn.liveStep):livePlanner(pid,turn,{tool_calls:[call]}),idx=step.tool_calls.length-1,resIdx=step.step_index+1+idx;resIdx>=turn.nextStepIndex&&(turn.nextStepIndex=resIdx+1);const tool={callId,step,idx,resIdx,resultStep:null};return turn.liveToolsById.set(id,tool),tool}function readAgySettings(path=join(agyDir,"settings.json")){return fileVersions.text(path,text=>{try{return JSON.parse(text)||{}}catch{return{}}})}function readStoredModel(rawId){const cur=explicitModels.get(rawId);if(cur)return cur;try{const saved=readFileSync(join(brainDirOf(rawId),SESSION_MODEL),"utf8").trim();if(saved)return explicitModels.set(rawId,saved),saved}catch{}}function persistSessionModel(rawId){const cur=explicitModels.get(rawId);cur&&writePrivate(brainDirOf(rawId),SESSION_MODEL,cur)}function readStoredMode(rawId){const cur=sessionModes.get(rawId);if(cur?.mode||cur?.modeSource)return cur;let saved;try{saved=fileVersions.text(join(brainDirOf(rawId),SESSION_MODE),text=>text?.trim())}catch{}if(VALID_MODES.has(saved)){const entry={...cur,mode:saved,requestedMode:saved,modeSource:"explicit"};return sessionModes.set(rawId,entry),entry}return cur}function persistSessionMode(rawId){const cur=sessionModes.get(rawId);cur?.modeSource==="explicit"&&VALID_MODES.has(cur.requestedMode)&&writePrivate(brainDirOf(rawId),SESSION_MODE,cur.requestedMode)}function effectiveModeOf(rawId){const cur=readStoredMode(rawId);if(isGuestSession(rawId)||isReadonlySession(rawId))return"default";if(isInboxSession(rawId)){const mode=cur?.requestedMode||cur?.mode||"default";return mode==="auto"||mode==="plan"?"default":mode}if(cur?.modeSource==="settings"){const configured=configuredMode();return configured==="auto"&&cur.autoRefused?cur.mode||"default":configured}return cur?.requestedMode||cur?.mode||configuredMode()}function configuredModel(value=readAgySettings().model,spec){if(typeof value!="string"||!value.trim())return;const model=value.trim();return catalogFor(spec).find(entry=>entry.id===model||entry.name===model)?.id||model}
+function exportPlannerHasMoreCalls(rawId,turn,step,nextUpd){if(!turn||!step?.tool_calls?.length||!Number.isInteger(turn.exportedBaseMax))return!1;let steps;try{const delta=turn.liveSteps?.length>0?pollTurnExportDeltaSync(rawId,turn):null;if(delta)steps=delta.steps;else{if(isUncachedHugeTranscript(rawId))return!1;steps=exportedTranscriptOf(rawId).steps}}catch{return!1}return plannerHasMoreCalls(steps,turn.exportedBaseMax,turn.priorPending,turn.liveSteps,step,nextUpd)}
+function finishLiveTool(pid,turn,ex,upd){const rawErr=upd.status==="failed",s=ex.step,txt=Array.isArray(upd.content)?upd.content.map(b=>b?.type==="content"?b.content?.text||"":b?.text||"").filter(Boolean).join(`
+`):"",out=txt||(typeof upd.rawOutput=="string"?upd.rawOutput:upd.rawOutput&&typeof upd.rawOutput=="object"?JSON.stringify(upd.rawOutput):""),bg=upd.status!=="completed"&&!!backgroundNotice(out),err=rawErr&&!bg;if(ex.resultStep)ex.resultStep.status=bg?"RUNNING":err?"ERROR":"DONE",ex.resultStep.content=out,err?ex.resultStep.error=out||"Tool failed":delete ex.resultStep.error,markDirtySeq(pid,ex.resultStep.step_index+1);else{!bg&&turn.liveStep===s&&commitLiveText(pid,turn,!0)&&clearLiveText(turn);const r={[LIVE_TOOL_USE_ID]:ex.callId,step_index:ex.resIdx??turn.nextStepIndex++,type:"GENERIC",source:"MODEL",status:bg?"RUNNING":err?"ERROR":"DONE",created_at:new Date().toISOString(),content:out,...err?{error:out||"Tool failed"}:{}};let at=turn.liveSteps.length;for(;at>0&&turn.liveSteps[at-1].step_index>r.step_index;)at--;turn.liveSteps.splice(at,0,r),at<turn.liveSteps.length-1&&markDirtySeq(pid,r.step_index+1),ex.resultStep=r}if(![...turn.liveToolsById.values()].some(t=>t.step===s&&!t.resultStep)&&!exportPlannerHasMoreCalls(toAgyId(pid),turn,s)){s.status="DONE";if(turn.liveStep===s)turn.liveStep=null}!err&&isUpdateStepsTool(s.tool_calls?.[ex.idx]?.name)&&rt.sessionsChanged();const sfCall=s.tool_calls?.[ex.idx],sfDisp=silentFinishDisposition(sfCall?.name,sfCall?.args,out,err);if(sfDisp==="user")turn.silentFinishPromoted=!0,turn.silentFinishReady=!1;else if(sfDisp==="silent"&&!turn.silentFinishPromoted&&!turn.silentFinishInvalid)turn.silentFinishReady=!0;else if(sfDisp==="invalid")turn.silentFinishInvalid=!0,turn.silentFinishReady=!1;if(err)turn.silentFinishToolError=!0}
+function silentFinishTailNoiseSuppressed(rawId,turn,failure){return !!(turn&&turn.silentFinishReady&&!turn.silentFinishPromoted&&!turn.silentFinishToolError&&!turn.silentFinishInvalid&&failure&&isSilentFinishTailNoise(failure?.message)&&!turn.cancelled&&!turn.compactStopping&&!turn.steering&&!turn.hadBackground&&!permissionAsks.get(rawId)?.size&&![...turn.liveToolsById.values()].some(t=>!t.resultStep))}function recordLiveTool(pid,turn,upd){turn.toolActivity=!0;flushDeferredSteer(turn);commitLiveText(pid,turn,!0),clearLiveText(turn),turn.activeThoughtStep=null,turn.pendingThought="";const id=upd.toolCallId||`live-${turn.nextToolNum}`,ex=turn.liveToolsById.get(id),prev=ex?.step.tool_calls?.[ex.idx],name=upd._meta?.toolName||upd.name||upd.title||prev?.name||"tool",args=upd.rawInput||upd.input||prev?.args||{};if(ex)return ex.step.tool_calls[ex.idx]={[LIVE_TOOL_USE_ID]:ex.callId,name,args},markDirtySeq(pid,ex.step.step_index+1),ex;if(!turn.liveStep){let k=turn.liveSteps.length-1;for(;k>=0&&turn.liveSteps[k].type==="GENERIC";)k--;const cand=k>=0?turn.liveSteps[k]:null;if(cand?.type==="PLANNER_RESPONSE"&&cand.tool_calls?.length>0&&exportPlannerHasMoreCalls(toAgyId(pid),turn,cand,upd))cand.status="RUNNING",turn.liveStep=cand}const callId=`live_call_${turn.seq}_${turn.nextToolNum++}`,call={[LIVE_TOOL_USE_ID]:callId,name,args},step=turn.liveStep?((turn.liveStep.tool_calls??=[]).push(call),markDirtySeq(pid,turn.liveStep.step_index+1),turn.liveStep):livePlanner(pid,turn,{tool_calls:[call]}),idx=step.tool_calls.length-1,resIdx=step.step_index+1+idx;resIdx>=turn.nextStepIndex&&(turn.nextStepIndex=resIdx+1);const tool={callId,step,idx,resIdx,resultStep:null};return turn.liveToolsById.set(id,tool),tool}function readAgySettings(path=join(agyDir,"settings.json")){return fileVersions.text(path,text=>{try{return JSON.parse(text)||{}}catch{return{}}})}function readStoredModel(rawId){const cur=explicitModels.get(rawId);if(cur)return cur;try{const saved=readFileSync(join(brainDirOf(rawId),SESSION_MODEL),"utf8").trim();if(saved)return explicitModels.set(rawId,saved),saved}catch{}}function persistSessionModel(rawId){const cur=explicitModels.get(rawId);cur&&writePrivate(brainDirOf(rawId),SESSION_MODEL,cur)}function readStoredMode(rawId){const cur=sessionModes.get(rawId);if(cur?.mode||cur?.modeSource)return cur;let saved;try{saved=fileVersions.text(join(brainDirOf(rawId),SESSION_MODE),text=>text?.trim())}catch{}if(VALID_MODES.has(saved)){const entry={...cur,mode:saved,requestedMode:saved,modeSource:"explicit"};return sessionModes.set(rawId,entry),entry}return cur}function persistSessionMode(rawId){const cur=sessionModes.get(rawId);cur?.modeSource==="explicit"&&VALID_MODES.has(cur.requestedMode)&&writePrivate(brainDirOf(rawId),SESSION_MODE,cur.requestedMode)}function effectiveModeOf(rawId){const cur=readStoredMode(rawId);if(isGuestSession(rawId)||isReadonlySession(rawId))return"default";if(isInboxSession(rawId)){const mode=cur?.requestedMode||cur?.mode||"default";return mode==="auto"||mode==="plan"?"default":mode}if(cur?.modeSource==="settings"){const configured=configuredMode();return configured==="auto"&&cur.autoRefused?cur.mode||"default":configured}return cur?.requestedMode||cur?.mode||configuredMode()}function configuredModel(value=readAgySettings().model,spec){if(typeof value!="string"||!value.trim())return;const model=value.trim();return catalogFor(spec).find(entry=>entry.id===model||entry.name===model)?.id||model}
 function sessionModelEntries(acp,spec){
   const entries=[...catalogFor(spec)],known=new Set(entries.map(entry=>entry.id));
   for(const entry of Array.isArray(acp?.availableModels)?acp.availableModels:[]){
@@ -787,38 +775,13 @@ function markPersonaDriven(rawId) {
 function nativeConversation(rawId, cwd) {
   return !personaSessions.has(rawId) && !drivenSessions.has(rawId) && !createdAt.has(rawId) && !isAssistant(rawId, void 0, cwd)
 }
-function brainDirOf(rawId){return join(agyDir,"brain",rawId)}function historyOf(rawId){return`${runtimeId}:${rawId}:full:api-errors:content-v4:step-ids-v2:mcp-tools:lazy-media:checkpoints:wakes:file-links:interrupts:system-messages:tool-headers:turn-end:swarm-hint:tool-slots`}const PROJECTED_HANDOFF_VOLATILE_FIELDS=new Set(["ts","full_size","usage","model","compact"]);
-function canonicalHandoffValue(v){if(Array.isArray(v))return v.map(canonicalHandoffValue);if(v&&typeof v=="object"){const o={};for(const k of Object.keys(v).sort())v[k]!==void 0&&(o[k]=canonicalHandoffValue(v[k]));return o}return v}
-function handoffItemShape(item){const o={};for(const k of Object.keys(item).sort())!PROJECTED_HANDOFF_VOLATILE_FIELDS.has(k)&&item[k]!==void 0&&(o[k]=canonicalHandoffValue(item[k]));return o}
-function splitItemId(id){if(typeof id!="string")return null;const h=id.indexOf("#");if(h<=0)return null;const head=id.slice(0,h),sub=id.slice(h),at=head.indexOf("@"),seqStr=at>=0?head.slice(0,at):head,identity=at>=0?head.slice(at+1):"",seqNum=Number(seqStr);return Number.isInteger(seqNum)&&seqNum>0?{seqNum,identity,sub,slot:`${seqStr}${sub}`}:null}
-// A live tool call carries a synthetic id (live_call_…, recordLiveTool) the export never reproduces: it names the
-// same call call_<line>_<n>. Both name one call while each live id pairs with exactly one exported id throughout a
-// handoff, so every result stays with its call; a pairing that changes is a real divergence (#35542).
-function sameLiveCall(calls,live,exp){if(!/^live_call_/.test(live)||!/^call_/.test(exp))return!1;return!calls.has(live)&&!calls.has(exp)&&calls.set(live,exp).set(exp,live),calls.get(live)===exp}
-// Item kinds are fixed identifiers (map.js), never user text; anything else is logged as "?".
-function handoffKindName(k){return typeof k=="string"&&/^[a-z_]{1,32}$/.test(k)?k:"?"}
-function projectedHandoffDiff(before,after,allowId,calls){if(before===after)return null;if(!!externalOutputMetaOf(before)!==!!externalOutputMetaOf(after))return"external_output";const a=handoffItemShape(before),b=handoffItemShape(after),wakeShift=!!(before.wake&&after.wake&&before.id===after.id&&after.seq>=before.seq);if(a.kind!==b.kind)return`kind kinds=${handoffKindName(a.kind)}/${handoffKindName(b.kind)}`;for(const k of new Set([...Object.keys(a),...Object.keys(b)])){if(allowId&&k==="id"||wakeShift&&k==="seq"||JSON.stringify(a[k])===JSON.stringify(b[k])||k==="tool_use_id"&&sameLiveCall(calls,a[k],b[k]))continue;return k}return null}
-function projectedHandoff(rawId,p,steps,history,branch=""){const before=mapTranscriptItems(rawId,{steps:p.fullSteps,history:p.baseHistory,immutablePrefix:p.immutablePrefix,turnEnded:!1},{full:!1,includeMedia:!0}).items,after=mapTranscriptItems(rawId,{steps,history,immutablePrefix:steps.length,turnEnded:!1},{full:!1,includeMedia:!0}).items,byId=new Map(after.map(i=>[i.id,i])),fail=(field,item)=>({ok:!1,field,item});let baseSeq=0;for(let i=0,n=Math.min(p.immutablePrefix||0,p.fullSteps.length);i<n;i++)baseSeq=Math.max(baseSeq,(typeof p.fullSteps[i]?.step_index=="number"?p.fullSteps[i].step_index:i)+1);
-// Validate the entire history, but deliver only the projected tail and
-// committed rows whose handoff metadata changed. Re-emitting a large
-// unchanged prefix can disconnect the peer on its single-frame limit.
-const updates=()=>{
-  const old=new Map(before.map(i=>[i.id,i])), keys=[...PROJECTED_HANDOFF_VOLATILE_FIELDS,"seq","tool_use_id"]
-  return after.filter(i=>{
-    const prev=old.get(i.id)
-    return i.seq>baseSeq || !prev || keys.some(k=>JSON.stringify(i[k])!==JSON.stringify(prev[k]))
-  }).map(i=>i.seq)
-}
-const calls=new Map;let fastFail=null;for(const i of before){const next=byId.get(i.id);if(!next){fastFail=fail("id",i.id);break}const f=projectedHandoffDiff(i,next,!1,calls);if(f){fastFail=fail(f,i.id);break}}if(!fastFail)return{ok:!0,updates:updates(),adopted:!1};if(p.baseHistory!==history)return fastFail;const bySlot=new Map;for(const i of after){const s=splitItemId(i.id);s&&bySlot.set(s.slot,bySlot.has(s.slot)?null:i)}const stepBySeq=new Map;for(let i=0;i<steps.length;i++)stepBySeq.set((typeof steps[i]?.step_index=="number"?steps[i].step_index:i)+1,{step:steps[i],index:i});const adopted=new Map;calls.clear();for(const i of before){const exact=byId.get(i.id);if(exact){const f=projectedHandoffDiff(i,exact,!1,calls);if(f)return fail(f,i.id);continue}if(!(i.seq>baseSeq))return fastFail;const s=splitItemId(i.id),next=s&&bySlot.get(s.slot);if(!next)return fail("id",i.id);const f=projectedHandoffDiff(i,next,!0,calls);if(f)return fail(f,i.id);const t=stepBySeq.get(s.seqNum),st=t?.step,prev=adopted.get(s.seqNum);if(!s.identity||typeof st?.created_at!="string"||!st.created_at||prev&&prev.identity!==s.identity)return fail("id",i.id);adopted.set(s.seqNum,{target:t,identity:s.identity})}if(adopted.size){const bDir=brainDirOf(rawId);rememberHandoffIdentities(bDir,[...adopted.values()].map(({target:{step:s,index},identity})=>[handoffReceiptKey(typeof s.step_index=="number"?s.step_index:index,s.type,s.created_at,branch),identity])),clearItemsStateCache(bDir),deleteRollingTail(rawId),deleteListedIncState(rawId),deleteNavHighlightIndex(rawId)}return{ok:!0,updates:updates(),adopted:adopted.size>0}}
-function historyMarkers(history){const out={},toks=String(history||"").split(":");for(let i=0;i<toks.length;i++){const t=toks[i];t==="compact"||t==="fork"?out[t]=!0:(t==="branch"||t==="cut"||t==="projected"||t==="rewrite")&&(out[t]=toks[++i]||"")}return out}
-function historyChangeField(prev,next){const a=historyMarkers(prev),b=historyMarkers(next);for(const k of["compact","branch","rewrite","cut","projected","fork"])if(String(a[k])!==String(b[k]))return k;return"base"}
-function projectedStepKey(s){return`${s?.step_index??""}|${s?.type??""}|${s?.created_at??""}`}
-function projectedHistory(rawId,history,steps,synthetic,fullSteps=steps,immutablePrefix=0,branch="",onAdopted){let p=projections.get(rawId);if(!p){let file="",unreadable=!1;try{file=readFileSync(join(brainDirOf(rawId),HISTORY_EPOCH),"utf8").trim()}catch(err){unreadable=err?.code!=="ENOENT"}const valid=/^[\da-f]{8}$/.test(file);projections.set(rawId,p={token:valid||!file&&!unreadable?file:newToken(),file:valid?file:"",shown:new Set,fullSteps:[],immutablePrefix:0,synthetic:!1})}const rotate=(reason,detail)=>{p.token=p.next??newToken(),p.next=void 0,p.rotateReason=reason,p.rotateDetail=detail||"",projectionHandoffs.delete(rawId)};if(synthetic){const shown=new Set(steps.map(projectedStepKey));if(p.synthetic){const removed=[...p.shown].filter(k=>!shown.has(k));removed.length&&rotate("projected-step-removed",`removed=${removed.slice(0,3).join(",")}`)}p.shown=shown,p.fullSteps=fullSteps,p.immutablePrefix=immutablePrefix,p.baseHistory=history;if(shown.size&&p.next===void 0&&p.token===p.file){const next=newToken();writePrivate(brainDirOf(rawId),HISTORY_EPOCH,next)?p.file=p.next=next:(p.token=next,p.rotateReason="history-epoch-write-failed",p.rotateDetail="")}}else{if(p.synthetic&&p.shown.size){const r=projectedHandoff(rawId,p,steps,history,branch);if(r.ok&&writePrivate(brainDirOf(rawId),HISTORY_EPOCH,p.token)){r.adopted&&onAdopted?.(),p.file=p.token,p.next=void 0;const pending=projectionHandoffs.get(rawId)||new Set;for(const seq of r.updates)pending.add(seq);projectionHandoffs.set(rawId,pending)}else r.ok?rotate("history-epoch-write-failed",""):rotate("projected-handoff-divergence",`field=${r.field} item=${r.item}`)}p.shown=new Set,p.fullSteps=[]}p.synthetic=synthetic;const full=p.token?`${history}:projected:${p.token}`:history;if(p.lastFull!==void 0&&full!==p.lastFull){let reason,detail;p.token!==p.lastToken?(reason=p.rotateReason||"projected-epoch",detail=p.rotateDetail||""):(reason="structural-change",detail="field="+historyChangeField(p.lastBase||"",history)),p.token!==p.lastToken&&p.lastBase!==void 0&&p.lastBase!==history&&(detail+=` field=${historyChangeField(p.lastBase,history)}`),log(`agy history rotate (${toPersonaId(rawId)}): reason=${reason}${detail?" "+detail:""}`)}return p.lastFull=full,p.lastToken=p.token,p.lastBase=history,full}function writePrivate(dir,name,value){try{if(!lstatSync(dir).isDirectory())return!1;const flag=constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW;return writeFileSync(join(dir,name),`${value}
-`,{flag,mode:384}),!0}catch{return!1}}function cutMatches(cut,transcript){return cut?.branch===transcript.branch&&cut.next===JSON.stringify(transcript.steps.find(step=>step.step_index>=cut.skip[0]))}function nativeCutState(native){return Number.isInteger(native?.step_count)&&native.step_count>=0?`${native.step_count}|${native.last_modified_time||""}`:""}function cutNeedsCheck(cut,native){const state=nativeCutState(native);return!!(cut&&state&&cut.state!==state)}function keptSteps(steps,skip){return steps.filter((step,index)=>skip.findLastIndex(bound=>bound<=(step.step_index??index))%2)}function cutFrom(skip,from){return skip=skip.filter(bound=>bound<from),skip.length%2?skip:[...skip,from]}function sparseToDense(stepIndex,skip){if(!skip?.length)return stepIndex;let offset=0;for(let k=0;k<skip.length;k+=2){const a=skip[k],b=k+1<skip.length?skip[k+1]:Infinity;if(stepIndex<a)break;if(stepIndex<b)return-1;offset+=b-a}return stepIndex-offset}function denseToSparse(denseIndex,skip){if(!skip?.length)return denseIndex;let s=denseIndex;for(let k=0;k<skip.length;k+=2){const a=skip[k],b=k+1<skip.length?skip[k+1]:Infinity;if(s<a)break;if(b===Infinity)return a-1;s+=b-a}return s}function maxNumericStepIndex(steps){let max=-1;for(let i=0;i<steps.length;i++){const idx=steps[i]?.step_index;typeof idx=="number"&&idx>max&&(max=idx)}return max}function putLru(map,key,val,max){for(map.delete(key),map.set(key,val);map.size>max;)map.delete(map.keys().next().value)}function rememberCut(rawId,transcript,limit,native,skip=[limit]){noCutChecks.delete(rawId),nativeCuts.set(rawId,{branch:transcript.branch,limit,skip,state:nativeCutState(native),next:JSON.stringify(transcript.steps.find(step=>step.step_index>=skip[0]))})}function nativeStepMatchesExport(native,exported){if(!exported||native?.type!==`CORTEX_STEP_TYPE_${exported.type}`)return!1;const nativeTime=native.metadata?.createdAt,exportedTime=exported.created_at;if(nativeTime||exportedTime){const a=Date.parse(nativeTime||""),b=Date.parse(exportedTime||"");if(!Number.isFinite(a)||!Number.isFinite(b)||Math.floor(a/1e3)!==Math.floor(b/1e3))return!1}if(exported.type==="USER_INPUT"){const text=(native.userInput?.items||[]).map(item2=>item2.text||"").join(`
+function brainDirOf(rawId){return join(agyDir,"brain",rawId)}function historyOf(rawId){return`${runtimeId}:${rawId}:full:api-errors:content-v4:step-ids-v2:mcp-tools:lazy-media:checkpoints:wakes:file-links:interrupts:system-messages:tool-headers:turn-end:swarm-hint:tool-slots`}
+function projectedHistory(rawId,history,steps,synthetic,fullSteps=steps,immutablePrefix=0,branch="",onAdopted){return resolveProjectedHistory({projections,projectionHandoffs,brainDirOf,mapTranscriptItems,writePrivate,onAdoptedCache:id=>{deleteRollingTail(id),deleteListedIncState(id),deleteNavHighlightIndex(id)},log,historyEpoch:HISTORY_EPOCH},rawId,history,steps,synthetic,fullSteps,immutablePrefix,branch,onAdopted)}function writePrivate(dir,name,value){try{if(!lstatSync(dir).isDirectory())return!1;const flag=constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW;return writeFileSync(join(dir,name),`${value}
+`,{flag,mode:384}),!0}catch{return!1}}function putLru(map,key,val,max){for(map.delete(key),map.set(key,val);map.size>max;)map.delete(map.keys().next().value)}function rememberCut(rawId,transcript,limit,native,skip=[limit]){noCutChecks.delete(rawId),nativeCuts.set(rawId,{branch:transcript.branch,limit,skip,state:nativeCutState(native),next:JSON.stringify(transcript.steps.find(step=>step.step_index>=skip[0]))})}function nativeStepMatchesExport(native,exported){if(!exported||native?.type!==`CORTEX_STEP_TYPE_${exported.type}`)return!1;const nativeTime=native.metadata?.createdAt,exportedTime=exported.created_at;if(nativeTime||exportedTime){const a=Date.parse(nativeTime||""),b=Date.parse(exportedTime||"");if(!Number.isFinite(a)||!Number.isFinite(b)||Math.floor(a/1e3)!==Math.floor(b/1e3))return!1}if(exported.type==="USER_INPUT"){const text=(native.userInput?.items||[]).map(item2=>item2.text||"").join(`
 `);return comparableInput(text)===comparableInput(exported.content||"")}if(exported.type==="PLANNER_RESPONSE"){const response=native.plannerResponse?.response;return typeof response=="string"&&response===(exported.content||"")}return!0}function nativeExportMatches(transcript,nativeSteps){const exported=new Map(transcript.steps.map((step,index)=>[step.step_index??index,step]));return nativeSteps.every((step,index)=>nativeStepMatchesExport(step,exported.get(index)))}
 const exportedProjections=new WeakMap;
 function exportedTranscriptOf(rawId,tr=readTranscript(brainDirOf(rawId),!0)){const seed=forkSeeds.get(rawId);if(seed){if(!tr.steps.length)return{steps:markImmutableSteps(seed),history:historyOf(rawId)+":fork",branch:"",structural:""};forkSeeds.delete(rawId)}const cut=nativeCuts.get(rawId),retries=promptRetriesFor(rawId),notices=promptNoticesFor(rawId),proj=cut||retries||notices;if(proj){const c=exportedProjections.get(tr);if(c&&c.cut===cut&&c.retries===retries&&c.notices===notices)return reconcileQueue(rawId,c.exported.steps),c.exported}const kept=cutMatches(cut,tr)?keptSteps(tr.steps,cut.skip):tr.steps,steps=withPromptNotices(rawId,withoutRetriedInputs(rawId,kept));steps!==tr.steps&&markImmutableSteps(steps);const exported={steps,history:historyOf(rawId)+(tr.compact?":compact":"")+(tr.branch?":branch:"+tr.branch:"")+(tr.structural?":rewrite:"+tr.structural:"")+(kept.length<tr.steps.length?":cut:"+cut.skip.join("-") :""),branch:tr.branch,structural:tr.structural||"",revision:tr.revision||"",updates:tr.updates||{},updateVersion:tr.updateVersion||0};return reconcileQueue(rawId,exported.steps),proj&&exportedProjections.set(tr,{cut,retries,notices,exported}),exported}
-function tailKey(transcript,native){const last=transcript.steps.at(-1);return[transcript.history,last?.step_index,last?.created_at,native?.step_count,native?.last_modified_time].join("|")}function maxStepIndex(steps){return steps.reduce((max,step,index)=>Math.max(max,typeof step?.step_index=="number"?step.step_index:index),-1)}function turnLastStep(steps,base,n=0){let inputs=0,last;for(const[i,s]of steps.entries()){if(explicitInput(s)&&inputs++,n>0&&inputs>n)break;n>0&&inputs!==n||(s.step_index??i)>base&&isRelevantTurnStep(s)&&(last=s)}return last}function finalReplyStep(s){return s?.type==="PLANNER_RESPONSE"&&!s.tool_calls?.length&&s.status!=="RUNNING"&&typeof s.content=="string"&&!!s.content.trim()}function exportedHasReply(steps,base,reply,n=0,trunc=!1){const l=turnLastStep(steps,base,n);return l?.type==="ERROR_MESSAGE"||finalReplyStep(l)&&(!reply||l.content.trim()===reply.trim()||trunc&&replyMatchesStep(l,reply.trim(),!0))}
+function turnLastStep(steps,base,n=0){let inputs=0,last;for(const[i,s]of steps.entries()){if(explicitInput(s)&&inputs++,n>0&&inputs>n)break;n>0&&inputs!==n||(s.step_index??i)>base&&isRelevantTurnStep(s)&&(last=s)}return last}function exportedHasReply(steps,base,reply,n=0,trunc=!1){const l=turnLastStep(steps,base,n);return l?.type==="ERROR_MESSAGE"||finalReplyStep(l)&&(!reply||l.content.trim()===reply.trim()||trunc&&replyMatchesStep(l,reply.trim(),!0))}
 function moveInputReceipts(rawId,first,last,delta){const notices=promptNoticesFor(rawId),next=notices&&new Map(notices);for(let o=first-delta;o<=last;o++){const k=`${rawId}:${o}`,sent=sentMsgIds.get(k);sentMsgIds.delete(k),next?.delete(o);if(o<first)continue;sent&&sentMsgIds.set(`${rawId}:${o-delta}`,sent),notices?.has(o)&&next.set(o-delta,notices.get(o))}next&&(next.size?promptNotices.set(rawId,next):promptNotices.delete(rawId),writePromptNotices(brainDirOf(rawId),next));const steers=readSteeredInputs(rawId);steers.some(e=>e.ordinal>=first-delta&&e.ordinal<=last)?persistSteeredInputs(rawId,steers.filter(e=>e.ordinal<first-delta||e.ordinal>=first).map(e=>e.ordinal>=first&&e.ordinal<=last?{...e,ordinal:e.ordinal-delta}:e)):bumpSentMsgVersion(rawId)}
 function reconcileTurnInput(rawId,turn,exported,baseInputs=0){const cursor=turn.latestInput;if(!cursor||exported.branch!==cursor.branch)return;const first=cursor.expectedOrdinal,ordinal=reconcileExportedInputOrdinal(cursor,exported.steps,turn.streamingText??turn.replyText,Date.now(),baseInputs),delta=first-ordinal;if(!delta)return;moveInputReceipts(rawId,first,turn.inputCount,delta);const settled=settledTurns.get(rawId);settled?.inputCount===turn.inputCount&&settled.branch===cursor.branch&&settled.baseMaxIndex===cursor.exportedBaseMax&&(settled.inputCount-=delta),turn.inputCount-=delta,turn.initialInputOrdinal=ordinal;for(const steer of turn.deferredSteers??[])steer.ordinal-=delta;turn.wakeScan=turn.latestInput=void 0,turn.wakeCleanKey=""}
 
@@ -1204,18 +1167,6 @@ function nativeHistoryWorker(rawId) {
   return acp;
 }
 
-function missingNativeTail(steps, count, found) {
-  const first = Math.max(0, count - 8);
-  const missing = new Set();
-  for (let index = first; index < count; index++) {
-    if (!found?.has(index)) missing.add(index);
-  }
-  for (let i = steps.length - 1; i >= 0 && missing.size; i--) {
-    missing.delete(steps[i]?.step_index ?? i);
-  }
-  return [...missing];
-}
-
 function readNativeError(rawId,native=nativeStateOf(rawId),transcript=exportedTranscriptOf(rawId)){native=withoutStaleWorking(rawId,native);const count=native?.step_count,pid=toPersonaId(rawId);if(!Number.isInteger(count)||hasLiveWork(pid)&&!promptTurns.get(pid)?.yielded||nativeWorking(native)||externalNativeReadUnsafe(rawId,native))return;const key=tailKey(transcript,native),previous=nativeTails.get(rawId),found=previous?.history===transcript.history?previous.found:new Map,missing=missingNativeTail(transcript.steps,count,found);if(!missing.length)return;if(previous?.key===key&&(!previous.retryAt||Date.now()<previous.retryAt))return previous.pending;const acp=nativeHistoryWorker(rawId);if(!acp)return;const entry={key,history:transcript.history,found,tries:previous?.key===key?previous.tries:0,failed:previous?.key===key?previous.failed:void 0};return nativeTails.set(rawId,entry),entry.pending=withAcp(acp,async()=>{const notFound=err=>err?.code==="not_found"||/\bnot_found\b|\btrajectory not found\b|\bcascade is not loaded\b/i.test(err?.message||""),timedOut=err=>/\btimed out\b/i.test(err?.message||"");let reloaded=!1,inspectProc;try{const offset=missing[0],read=async()=>(await acp.nativeRequest("GetCascadeTrajectorySteps",{cascadeId:rawId,stepOffset:offset,disableRehydration:!0})).steps||[];let steps;try{steps=await read()}catch(err){if(!notFound(err))throw err;acp.evictSession(rawId),steps=[]}if(missing.some(index=>!steps[index-offset])&&(reloaded=!0,await acp.ensureSessionLoaded(rawId,sessionCwds.get(rawId)||home,acp.isAsst?await mcpServersFor(toPersonaId(rawId),!0,!!acp.guest):[],acp.guest?[]:extraDirsFor(rawId),{inspectOnly:!0}),inspectProc=acp.proc,steps=await read()),nativeTails.get(rawId)!==entry||stopped)return;for(const index of missing)steps[index-offset]&&found.set(index,nativeErrorStep(steps[index-offset],index,desyncContext(rawId,transcript.steps,steps,offset,index)));noteNativeTrouble(acp,missing.map(index=>found.get(index))),entry.failed=void 0,(previous?.failed||missing.some(index=>found.get(index)))&&(markMetaDirty(pid,[...missing.map(index=>index+1),...(previous?.failed?.step_index!==void 0?[previous.failed.step_index+1]:[])]),syncTranscriptAppend(rawId),rt.sessionsChanged())}catch(error){if(nativeTails.get(rawId)!==entry||stopped)return;const permanent=error?.invalidSession===!0||reloaded&&notFound(error),timeout=!permanent&&timedOut(error);permanent?(entry.tries=3,entry.retryAt=void 0):++entry.tries<3&&(entry.retryAt=Date.now()+nativeErrorRetryMs);const text=permanent?"Antigravity no longer has this turn's history. Start a new conversation if you cannot continue.":timeout?"Timed out reading this turn's result from Antigravity.":"Persona could not read this turn's result from Antigravity.";entry.failed={step_index:missing.findLast(index=>!found.has(index)),type:"ERROR_MESSAGE",status:"DONE",created_at:new Date().toISOString(),content:text,...permanent||timeout?{local_notice:!0}:{},turn_error:{turn_error:text,...permanent?{turn_error_kind:"user"}:{}}},log(`agy native turn error (${toPersonaId(rawId)}): ${error.message}`),markMetaDirty(pid,[entry.failed.step_index+1,...(previous?.failed?.step_index!==void 0?[previous.failed.step_index+1]:[])]),syncTranscriptAppend(rawId),rt.sessionsChanged()}finally{inspectProc&&acp.evictInspectOnlySession(rawId,inspectProc),entry.pending=void 0}}),entry.pending._at=Date.now(),entry.pending}function desyncContext(rawId,exported,steps,offset,index){const pid=toPersonaId(rawId),turn=promptTurns.get(pid)||activeTurns.get(pid)?.turn;if(cancelling.has(rawId)||turn?.cancelled||turn?.pendingDetach||autonomousTurns.get(pid)?.pendingDetach)return;let input=-1,inputAt=0;const note=(at,type,created)=>{type==="USER_INPUT"&&(at>index?input=1/0:at>input&&(input=at,inputAt=Date.parse(created||"")||0))};exported.forEach((step,i)=>note(step.step_index??i,step.type,step.created_at)),steps.forEach((step,j)=>note(offset+j,String(step?.type||"").replace(/^CORTEX_STEP_TYPE_/,""),step?.metadata?.createdAt));if(input>index||(selfCancels.get(rawId)??-1)>=inputAt)return;const tools=new Set;steps.forEach((step,j)=>{const name=step?.metadata?.toolCall?.name||String(step?.type||"").replace(/^CORTEX_STEP_TYPE_/,"").toLowerCase();offset+j>input&&offset+j<index&&/CANCELL?ED$/.test(step?.status||"")&&/^[\w.:-]{1,80}$/.test(name)&&tools.size<8&&tools.add(name)});return{recover:!0,tools:[...tools]}}function isUnspecifiedSummaryStatus(status){return status==null||status===""||status==="CASCADE_RUN_STATUS_UNSPECIFIED"}function externalNativeReadUnsafe(rawId,native){if(personaSessions.has(rawId)||createdAt.has(rawId)||settledTurns.has(rawId))return false;if(isUnspecifiedSummaryStatus(native?.status))return true;const store=join(conversationDir(rawId),"conversations",`${rawId}.db`);try{if(!statSync(store).isFile())return false}catch(error){return error?.code!=="ENOENT"&&error?.code!=="ENOTDIR"}const logs=join(brainDirOf(rawId),".system_generated","logs"),recent=Date.now()-6e4;for(const file of[store,`${store}-wal`,join(logs,"transcript.jsonl"),join(logs,"transcript_full.jsonl")])try{if(statSync(file).mtimeMs>=recent)return true}catch{}return false}function verifiedNoCutSteps(rawId, transcriptKey, native) {
   if (!transcriptKey || native?.status !== "CASCADE_RUN_STATUS_IDLE") return -1;
   const entry = noCutChecks.get(rawId);
@@ -1306,10 +1257,6 @@ function sessionTurnState(rawId, native, exported, nativeTranscript, running, st
   return { state, status };
 }
 
-function relevantStepEvidence(step) {
-  return step && { index: step.step_index, completed: completedReply(step) };
-}
-
 function isSameFailedTurnInput(rawId, failure) {
   if (!failure || !Number.isInteger(failure.inputCount) || failure.inputCount <= 0) return false;
   const steps = exportedTranscriptOf(rawId).steps;
@@ -1323,10 +1270,6 @@ function isSameFailedTurnInput(rawId, failure) {
   if (Number.isFinite(ts) && Number.isFinite(failure.startedAt) && !atOrAfter(ts, failure.startedAt)) return false;
   return comparableInput(cleanUserText(lastInput.content)) === failure.userText;
 }
-function inputStamp(history, input) {
-  return [history, input?.step_index, input?.created_at].join("|");
-}
-
 function inputKey(rawId, transcript = exportedTranscriptOf(rawId)) {
   return inputStamp(transcript.history, transcript.steps.findLast(explicitInput));
 }
@@ -2266,19 +2209,6 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
   } catch { return ""; }
 }
 
-function nativeCutTranscriptKey(transcript, maxStep = maxNumericStepIndex(transcript.steps)) {
-  return [transcript.branch, transcript.revision, transcript.compact ? 1 : 0,
-    transcript.steps.length, maxStep].join("\0");
-}
-
-function nativeCutCacheKey(transcript, native) {
-  return nativeCutKeyWithState(nativeCutTranscriptKey(transcript), native);
-}
-
-function nativeCutKeyWithState(transcriptKey, native) {
-  return transcriptKey + "\0" + nativeCutState(native);
-}
-
 const listedTranscriptCache = new Map();
 const MAX_LISTED_TRANSCRIPTS = 256;
 const MAX_LISTED_TRANSCRIPT_BYTES = 16 * 1024 * 1024;
@@ -2336,22 +2266,10 @@ function rememberListProjection(projection) {
     .map(([name, value]) => [name, new WeakRef(value)]));
 }
 
-function nativeHistoryKey(native) {
-  return [native?.status, native?.not_fully_idle, native?.killed, native?.step_count, native?.last_modified_time].join("|");
-}
-
 const rollingTails = new Map();
 const rollingAdvanceFlights = new Map();
 const MAX_ROLLING_TAILS = 32;
-const MAX_ROLLING_TAIL_ITEMS = 4000;
-const SOFT_ROLLING_TAIL_ENTRY_BYTES = 4 * 1024 * 1024;
-const MAX_ROLLING_TAIL_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ROLLING_TAIL_TOTAL_BYTES = 96 * 1024 * 1024;
-const ROLLING_TAIL_TARGET_TURNS = 10;
-const ROLLING_TAIL_TARGET_TURN_ITEMS = 2000;
-const ROLLING_SLIDE_STEPS = 64;
-const ROLLING_SLIDE_BYTES = 512 * 1024;
-const MAX_ROLLING_WINDOW_BYTES = 2 * 1024 * 1024;
 let rollingTailBytes = 0;
 
 const navHighlightIndexes = new Map();
@@ -2366,290 +2284,24 @@ const MAX_LISTED_INC_STATES = 256;
 const MAX_LISTED_INC_BYTES = 16 * 1024 * 1024;
 let listedIncBytes = 0;
 
-const BG_TOOL_NAMES = new Set(["manage_task", "manage_subagents", "schedule", "run_workflow", "invoke_subagent", "send_message"]);
-const BG_PENDING_TOOL_NAMES = new Set(["manage_task", "manage_subagents", "invoke_subagent", "send_message"]);
-const BG_TRACKED_TOOL_NAMES = new Set([...BG_TOOL_NAMES, "run_command"]);
-const BG_END_NOTICE_RE = /\bTask id "([^"\n]+)" (?:was )?(finished|failed|canceled|cancelled|killed|stopped)\b/i;
-const BG_TASK_MSG_LINE_RE = /^[ \t]*\[Message\] timestamp=\S+ sender=\S+ priority=\S+ content=/m;
-const BG_GENERIC_HEADER_RE = /^(?:Created At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\r?\nCompleted At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\r?\n|$))+/;
-const BG_TASK_DESC_RE = /^[ \t]*Task Description:[^\r\n]*/m;
-const slimBgCache = new WeakMap();
-
-function bgToolString(value) {
-  if (typeof value !== "string") return "";
-  if (value.startsWith('"')) try { return JSON.parse(value); } catch {}
-  return value;
-}
-
-function slimBgToolCall(tc) {
-  if (!tc || typeof tc !== "object") return tc;
-  const name = toolName(tc.name);
-  const args = tc.args;
-  if (name === "schedule") {
-    return args && typeof args === "object" && !Array.isArray(args)
-      ? { name, args: {
-          ...(args.CronExpression !== undefined ? { CronExpression: args.CronExpression } : {}),
-          ...(args.DurationSeconds !== undefined ? { DurationSeconds: args.DurationSeconds } : {}),
-          ...(args.TimerCondition !== undefined ? { TimerCondition: args.TimerCondition } : {}),
-          ...(args.MaxIterations !== undefined ? { MaxIterations: args.MaxIterations } : {}),
-        } }
-      : { name, ...(args !== undefined ? { args } : {}) };
-  }
-  if (name === "manage_task") {
-    if (args && typeof args === "object" && !Array.isArray(args)) {
-      const slimArgs = {};
-      if (args.Action !== undefined) slimArgs.Action = args.Action;
-      if (args.TaskId !== undefined) slimArgs.TaskId = args.TaskId;
-      for (const k of Object.keys(args)) {
-        if (k !== "Action" && k !== "TaskId") { slimArgs._ = 1; break; }
-      }
-      return { name, args: slimArgs };
-    }
-    return { name, ...(args !== undefined ? { args } : {}) };
-  }
-  if (name === "manage_subagents") {
-    return args && typeof args === "object" && !Array.isArray(args)
-      ? { name, args: {
-          ...(args.Action !== undefined ? { Action: args.Action } : {}),
-          ...(args.ConversationIds !== undefined ? { ConversationIds: args.ConversationIds } : {}),
-        } }
-      : { name, ...(args !== undefined ? { args } : {}) };
-  }
-  if (name === "send_message") {
-    return args && typeof args === "object" && !Array.isArray(args)
-      ? { name, args: { ...(args.Recipient !== undefined ? { Recipient: args.Recipient } : {}), ...(args.recipient !== undefined ? { recipient: args.recipient } : {}) } }
-      : { name, ...(args !== undefined ? { args } : {}) };
-  }
-  if (name === "run_command") {
-    return args && typeof args === "object" && !Array.isArray(args)
-      ? { name, args: { ...(args.CommandLine !== undefined ? { CommandLine: args.CommandLine } : {}), ...(args.command !== undefined ? { command: args.command } : {}), ...(args.IsDaemon !== undefined ? { IsDaemon: args.IsDaemon } : {}) } }
-      : { name, ...(args !== undefined ? { args } : {}) };
-  }
-  return { name };
-}
-
-function slimBgPlanner(step, bgIndex) {
-  const canCache = step.step_index === bgIndex;
-  if (canCache) {
-    const hit = slimBgCache.get(step);
-    if (hit) return hit;
-  }
-  const slim = {
-    step_index: bgIndex,
-    type: "PLANNER_RESPONSE",
-    created_at: step.created_at,
-    tool_calls: step.tool_calls.map(slimBgToolCall),
-    ...(step.truncated_fields ? { truncated_fields: step.truncated_fields } : {}),
-  };
-  if (canCache) slimBgCache.set(step, slim);
-  return slim;
-}
-
-function dummyBgPlanner(bgIndex, callCount) {
-  const calls = new Array(callCount);
-  for (let i = 0; i < callCount; i++) calls[i] = { name: "_" };
-  return { step_index: bgIndex, type: "PLANNER_RESPONSE", tool_calls: calls };
-}
-
-function slimBgGeneric(step, bgIndex, slotToolName = "", slotAction = "") {
-  const canCache = step.step_index === bgIndex;
-  if (canCache) {
-    const hit = slimBgCache.get(step);
-    if (hit && hit.slotToolName === slotToolName && hit.slotAction === slotAction) return hit.step;
-  }
-  let content = step.content;
-  let trimmed = false;
-  if (step[backgroundStart] && !BG_PENDING_TOOL_NAMES.has(slotToolName)) {
-    if (typeof content === "string" && content.length > 0) {
-      content = "";
-      trimmed = true;
-    }
-  } else if (typeof content === "string" && content.length > 4096) {
-    if (slotToolName === "manage_task" && slotAction === "status" && !step[backgroundStart] && !backgroundNotice(content)) {
-      const hdr = content.startsWith("Created At: ") ? BG_GENERIC_HEADER_RE.exec(content) : null;
-      const outIdx = hdr ? -1 : content.indexOf("\nOutput:\n");
-      const keepEnd = hdr ? Math.min(content.length, hdr[0].length + 528)
-        : (outIdx >= 0 && content.startsWith("Created At:") ? Math.min(content.length, outIdx + 9 + 512) : 1024);
-      content = content.slice(0, keepEnd);
-      trimmed = true;
-    } else if (!BG_PENDING_TOOL_NAMES.has(slotToolName) && !step[backgroundStart]) {
-      const desc = BG_TASK_DESC_RE.exec(content);
-      if (desc && desc.index + desc[0].length > 1024) {
-        content = desc.index < 1024 ? content.slice(0, desc.index + desc[0].length) : content.slice(0, 1024) + "\n" + desc[0];
-      } else {
-        content = content.slice(0, 1024);
-      }
-      trimmed = true;
-    }
-  }
-  const res = !trimmed && step.step_index === bgIndex && !step.media ? step : (() => {
-    const copy = {
-      step_index: bgIndex,
-      type: step.type,
-      status: step.status,
-      created_at: step.created_at,
-      ...(step.updated_at !== undefined ? { updated_at: step.updated_at } : {}),
-      ...(step.error !== undefined ? { error: step.error } : {}),
-      ...(step.truncated_fields !== undefined ? { truncated_fields: step.truncated_fields } : {}),
-      ...(content !== undefined ? { content } : {}),
-    };
-    if (step[backgroundStart]) Object.defineProperty(copy, backgroundStart, { value: step[backgroundStart] });
-    return copy;
-  })();
-  if (canCache) slimBgCache.set(step, { slotToolName, slotAction, step: res });
-  return res;
-}
-
-function slimBgSystem(step, bgIndex) {
-  const canCache = step.step_index === bgIndex;
-  if (canCache) {
-    const hit = slimBgCache.get(step);
-    if (hit) return hit;
-  }
-  let content = typeof step.content === "string" ? step.content : "";
-  if (content.length > 4096) {
-    const ranges = [[0, 1024], [content.length - 256, content.length]];
-    const sysIdx = content.lastIndexOf("<SYSTEM_MESSAGE>");
-    if (sysIdx >= 0) ranges.push([sysIdx, Math.min(content.length, sysIdx + 1024)]);
-    const msgMatch = BG_TASK_MSG_LINE_RE.exec(content);
-    if (msgMatch) ranges.push([msgMatch.index, Math.min(content.length, msgMatch.index + 1024)]);
-    const noticeMatch = BG_END_NOTICE_RE.exec(content);
-    if (noticeMatch) ranges.push([noticeMatch.index, noticeMatch.index + noticeMatch[0].length]);
-    ranges.sort((a, b) => a[0] - b[0]);
-    const merged = [ranges[0]];
-    for (let i = 1; i < ranges.length; i++) {
-      const prev = merged[merged.length - 1];
-      if (ranges[i][0] <= prev[1]) prev[1] = Math.max(prev[1], ranges[i][1]);
-      else merged.push(ranges[i]);
-    }
-    content = merged.map(([s, e]) => content.slice(s, e)).join("\n");
-  }
-  const slim = { step_index: bgIndex, type: "SYSTEM_MESSAGE", created_at: step.created_at, content };
-  if (canCache) slimBgCache.set(step, slim);
-  return slim;
-}
-
-function foldBgSteps(prev, steps, start = 0, end = steps.length) {
-  let bgIndex = prev?.bgIndex ?? -1;
-  let outSteps = prev ? prev.steps : [];
-  let clonedSteps = !prev;
-  let bytes = prev?.bytes ?? 0;
-  const pendingPlanners = new Map();
-  if (prev?.pendingPlanners?.size) {
-    const refMap = new Map();
-    for (const [k, v] of prev.pendingPlanners) {
-      if (!v) { pendingPlanners.set(k, null); continue; }
-      let ref = v.addedRef ? refMap.get(v.addedRef) : null;
-      if (v.addedRef && !ref) { ref = { added: v.addedRef.added }; refMap.set(v.addedRef, ref); }
-      pendingPlanners.set(k, { ...v, addedRef: ref });
-    }
-  }
-  const ensureCloned = () => {
-    if (!clonedSteps) { outSteps = outSteps.slice(); clonedSteps = true; }
-  };
-  const pushStep = (s) => {
-    ensureCloned();
-    outSteps.push(s);
-    bytes += stepWeight(s);
-  };
-  const insertPlanner = (planner) => {
-    ensureCloned();
-    let at = outSteps.length;
-    while (at > 0 && outSteps[at - 1].step_index > planner.step_index) at--;
-    outSteps.splice(at, 0, planner);
-    bytes += stepWeight(planner);
-  };
-  for (let i = start; i < end; i++) {
-    const step = steps[i];
-    bgIndex = Number.isInteger(step?.step_index) && step.step_index >= 0 ? step.step_index : bgIndex + 1;
-    const slot = pendingPlanners.get(bgIndex);
-    pendingPlanners.delete(bgIndex);
-    if (!step || typeof step !== "object") continue;
-    if (step.type === "PLANNER_RESPONSE") {
-      if (isFailedPlannerStep(step)) continue;
-      const calls = Array.isArray(step.tool_calls) ? step.tool_calls : null;
-      if (calls?.length) {
-        let hasBgTool = false, hasTracked = false;
-        for (let off = 0; off < calls.length; off++) {
-          const name = toolName(calls[off]?.name);
-          if (BG_TOOL_NAMES.has(name)) { hasBgTool = true; hasTracked = true; }
-          else if (name === "run_command") hasTracked = true;
-        }
-        const slim = hasTracked ? slimBgPlanner(step, bgIndex) : null;
-        const addedRef = { added: false };
-        let needEmitCur = hasBgTool;
-        for (let off = 0; off < calls.length; off++) {
-          const target = bgIndex + 1 + off;
-          if (pendingPlanners.has(target)) {
-            const prevSlot = pendingPlanners.get(target);
-            if (prevSlot && (hasTracked || prevSlot.planner || prevSlot.addedRef?.added)) {
-              if (prevSlot.addedRef && !prevSlot.addedRef.added) {
-                prevSlot.addedRef.added = true;
-                insertPlanner(prevSlot.planner || dummyBgPlanner(prevSlot.stepIndex, prevSlot.callCount));
-              }
-              needEmitCur = true;
-            }
-            pendingPlanners.set(target, prevSlot
-              ? { collided: true, stepIndex: prevSlot.stepIndex, callCount: prevSlot.callCount, addedRef: prevSlot.addedRef }
-              : { collided: true, stepIndex: bgIndex, callCount: calls.length, addedRef });
-          } else {
-            const name = toolName(calls[off]?.name);
-            if (hasTracked && BG_TRACKED_TOOL_NAMES.has(name)) {
-              const action = name === "manage_task" ? bgToolString(calls[off]?.args?.Action).toLowerCase() : "";
-              pendingPlanners.set(target, {
-                planner: slim,
-                isBgSlot: BG_PENDING_TOOL_NAMES.has(name),
-                toolName: name,
-                action,
-                stepIndex: bgIndex,
-                callCount: calls.length,
-                addedRef,
-              });
-            } else {
-              pendingPlanners.set(target, {
-                planner: null,
-                isBgSlot: false,
-                toolName: "",
-                action: "",
-                stepIndex: bgIndex,
-                callCount: calls.length,
-                addedRef,
-              });
-            }
-          }
-        }
-        if (needEmitCur && !addedRef.added) {
-          addedRef.added = true;
-          pushStep(slim || dummyBgPlanner(bgIndex, calls.length));
-        }
-        if (pendingPlanners.size > 64) {
-          for (const k of pendingPlanners.keys()) if (k <= bgIndex) pendingPlanners.delete(k);
-        }
-      }
-    } else if (step.type === "SYSTEM_MESSAGE" || step.type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
-      pushStep(slimBgSystem(step, bgIndex));
-    } else if (step.type === "GENERIC") {
-      if (slot?.isBgSlot || step[backgroundStart] || backgroundNotice(step.content)) {
-        if (slot?.planner && !slot.addedRef.added) {
-          slot.addedRef.added = true;
-          insertPlanner(slot.planner);
-        }
-        pushStep(slimBgGeneric(step, bgIndex, slot?.toolName, slot?.action));
-      }
-    }
-  }
-  return { bgIndex, steps: outSteps, pendingPlanners, bytes };
-}
-
-function sameBgSteps(a, b) {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = a.length - 1; i >= 0; i--) if (a[i] !== b[i]) return false;
-  return true;
-}
-
 function incTierOf(rawId) {
   return watchedRawIds.has(rawId) || hasLiveWork(toPersonaId(rawId)) ? 2 : 0;
+}
+
+function saveTieredEntry(map, del, rawId, entry, maxEntries, maxEntryBytes, maxTotalBytes, getTotal, addTotal) {
+  del(rawId);
+  if (stopped || archived.has(rawId) || !entry || entry.bytes > maxEntryBytes) return;
+  const tier = incTierOf(rawId);
+  for (let pass = 0; pass <= tier && (map.size >= maxEntries || getTotal() + entry.bytes > maxTotalBytes); pass++) {
+    for (const [k] of map) {
+      if (map.size < maxEntries && getTotal() + entry.bytes <= maxTotalBytes) break;
+      if (incTierOf(k) <= pass) del(k);
+    }
+  }
+  if (map.size < maxEntries && getTotal() + entry.bytes <= maxTotalBytes) {
+    map.set(rawId, entry);
+    addTotal(entry.bytes);
+  }
 }
 
 function deleteRollingTail(rawId) {
@@ -2660,20 +2312,7 @@ function deleteRollingTail(rawId) {
 }
 
 function saveRollingTail(rawId, entry) {
-  deleteRollingTail(rawId);
-  if (stopped || archived.has(rawId) || !entry) return;
-  if (entry.bytes > MAX_ROLLING_TAIL_ENTRY_BYTES) return;
-  const tier = incTierOf(rawId);
-  for (let pass = 0; pass <= tier && (rollingTails.size >= MAX_ROLLING_TAILS || rollingTailBytes + entry.bytes > MAX_ROLLING_TAIL_TOTAL_BYTES); pass++) {
-    for (const [k] of rollingTails) {
-      if (rollingTails.size < MAX_ROLLING_TAILS && rollingTailBytes + entry.bytes <= MAX_ROLLING_TAIL_TOTAL_BYTES) break;
-      if (incTierOf(k) <= pass) deleteRollingTail(k);
-    }
-  }
-  if (rollingTails.size < MAX_ROLLING_TAILS && rollingTailBytes + entry.bytes <= MAX_ROLLING_TAIL_TOTAL_BYTES) {
-    rollingTails.set(rawId, entry);
-    rollingTailBytes += entry.bytes;
-  }
+  saveTieredEntry(rollingTails, deleteRollingTail, rawId, entry, MAX_ROLLING_TAILS, MAX_ROLLING_TAIL_ENTRY_BYTES, MAX_ROLLING_TAIL_TOTAL_BYTES, () => rollingTailBytes, (b) => { rollingTailBytes += b; });
 }
 
 function deleteNavHighlightIndex(rawId) {
@@ -2684,19 +2323,7 @@ function deleteNavHighlightIndex(rawId) {
 }
 
 function saveNavHighlightIndex(rawId, entry) {
-  deleteNavHighlightIndex(rawId);
-  if (stopped || archived.has(rawId) || !entry || entry.bytes > MAX_NAV_HIGHLIGHT_BYTES) return;
-  const tier = incTierOf(rawId);
-  for (let pass = 0; pass <= tier && (navHighlightIndexes.size >= MAX_NAV_HIGHLIGHT_ENTRIES || navHighlightBytes + entry.bytes > MAX_NAV_HIGHLIGHT_BYTES); pass++) {
-    for (const [k] of navHighlightIndexes) {
-      if (navHighlightIndexes.size < MAX_NAV_HIGHLIGHT_ENTRIES && navHighlightBytes + entry.bytes <= MAX_NAV_HIGHLIGHT_BYTES) break;
-      if (incTierOf(k) <= pass) deleteNavHighlightIndex(k);
-    }
-  }
-  if (navHighlightIndexes.size < MAX_NAV_HIGHLIGHT_ENTRIES && navHighlightBytes + entry.bytes <= MAX_NAV_HIGHLIGHT_BYTES) {
-    navHighlightIndexes.set(rawId, entry);
-    navHighlightBytes += entry.bytes;
-  }
+  saveTieredEntry(navHighlightIndexes, deleteNavHighlightIndex, rawId, entry, MAX_NAV_HIGHLIGHT_ENTRIES, MAX_NAV_HIGHLIGHT_BYTES, MAX_NAV_HIGHLIGHT_BYTES, () => navHighlightBytes, (b) => { navHighlightBytes += b; });
 }
 
 function deleteListedIncState(rawId) {
@@ -2707,277 +2334,12 @@ function deleteListedIncState(rawId) {
 }
 
 function saveListedIncState(rawId, entry) {
-  deleteListedIncState(rawId);
-  if (stopped || archived.has(rawId) || !entry || entry.bytes > MAX_LISTED_INC_BYTES) return;
-  const tier = incTierOf(rawId);
-  for (let pass = 0; pass <= tier && (listedIncStates.size >= MAX_LISTED_INC_STATES || listedIncBytes + entry.bytes > MAX_LISTED_INC_BYTES); pass++) {
-    for (const [k] of listedIncStates) {
-      if (listedIncStates.size < MAX_LISTED_INC_STATES && listedIncBytes + entry.bytes <= MAX_LISTED_INC_BYTES) break;
-      if (incTierOf(k) <= pass) deleteListedIncState(k);
-    }
-  }
-  if (listedIncStates.size < MAX_LISTED_INC_STATES && listedIncBytes + entry.bytes <= MAX_LISTED_INC_BYTES) {
-    listedIncStates.set(rawId, entry);
-    listedIncBytes += entry.bytes;
-  }
-}
-
-function computeStepMeta(prev, steps, start, end, stepOffset = 0) {
-  let {
-    count = 0, genericCount = 0, maxStep = -1, maxNumericStep = -1,
-    lastStep = null, lastRelevant = null, lastExplicitInput = null, explicitInputCount = 0,
-    curTurnFailed = false, lastTurnFailed = false, lastStateStep = null,
-    // An undefined head flag is still undecided. A false result is final.
-    subHead, scheduledRun = false, orcaWorker,
-  } = prev ?? {};
-  const recentIndices = prev?.recentIndices ? prev.recentIndices.slice() : [];
-  for (let i = start; i < end; i++) {
-    const step = steps[i];
-    const absIdx = stepOffset + i;
-    const idx = typeof step?.step_index === "number" ? step.step_index : absIdx;
-    count++;
-    if (idx > maxStep) maxStep = idx;
-    if (typeof step?.step_index === "number" && step.step_index > maxNumericStep) maxNumericStep = step.step_index;
-    recentIndices.push(idx);
-    if (recentIndices.length > 32) recentIndices.shift();
-    lastStep = step ? { step_index: step.step_index, created_at: step.created_at } : null;
-    if (!step || typeof step !== "object") continue;
-    if (subHead === undefined || orcaWorker === undefined) {
-      const type = String(step.type || "").trim().toUpperCase();
-      if (subHead === undefined && (type || String(step.source || "").trim())) {
-        subHead = isAgentIntroducedHead([step]);
-      }
-      if (orcaWorker === undefined && type === "USER_INPUT") {
-        orcaWorker = isOrcaWorkerHead([step]);
-      }
-    }
-    if (isRelevantTurnStep(step)) {
-      lastRelevant = step;
-    }
-    if (explicitInput(step)) {
-      explicitInputCount++;
-      if (count === 1) scheduledRun = isScheduledHead(step);
-      lastExplicitInput = lastStep;
-    }
-    const observedWake = isObservedWake(step);
-    if (observedWake) curTurnFailed = false;
-    if (step.type === "PLANNER_RESPONSE") {
-      if (isPlannerErrorStepMeta(step)) curTurnFailed = true;
-      lastStateStep = {
-        index: step.step_index,
-        type: step.type,
-        statusFailed: stepStatusFailed(step),
-        completed: completedReply(step),
-      };
-      lastTurnFailed = curTurnFailed;
-    } else if (step.type === "GENERIC") {
-      genericCount++;
-      lastStateStep = {
-        index: step.step_index,
-        type: step.type,
-        statusFailed: stepStatusFailed(step),
-        completed: false,
-      };
-      lastTurnFailed = curTurnFailed;
-    } else if (step.type === "USER_INPUT") {
-      if (!isCompactCommand(cleanUserText(step.content))) {
-        if (!observedWake) {
-          const turnStart = !step.steered && (!step.source || step.source === "USER_EXPLICIT");
-          if (turnStart) curTurnFailed = !!step.prompt_notice?.error;
-          else if (step.prompt_notice?.error) curTurnFailed = true;
-        }
-        lastStateStep = {
-          index: step.step_index,
-          type: step.type,
-          statusFailed: stepStatusFailed(step),
-          completed: false,
-        };
-        lastTurnFailed = curTurnFailed;
-      }
-    } else if (step.type === "ERROR_MESSAGE") {
-      if (!observedWake) curTurnFailed = true;
-      lastStateStep = {
-        index: step.step_index,
-        type: step.type,
-        statusFailed: stepStatusFailed(step),
-        completed: false,
-      };
-      lastTurnFailed = curTurnFailed;
-    } else if (step.type === "PERSONA_AUTONOMOUS_WAKE") {
-      curTurnFailed = false;
-    }
-  }
-  return {
-    count, genericCount, maxStep, maxNumericStep, lastStep, lastRelevant, lastExplicitInput, explicitInputCount,
-    curTurnFailed, lastTurnFailed, lastStateStep, subHead, scheduledRun, orcaWorker,
-    recentIndices,
-  };
-}
-
-function stepEvidenceToTranscriptEvidence(meta) {
-  return {
-    empty: meta.count === 0,
-    last: meta.lastStateStep && {
-      index: meta.lastStateStep.index,
-      type: meta.lastStateStep.type,
-      failed: meta.lastTurnFailed || meta.lastStateStep.statusFailed,
-      completed: meta.lastStateStep.completed,
-    },
-  };
-}
-
-function missingNativeTailFromMeta(meta, count) {
-  if (!Number.isInteger(count) || count <= 0) return [];
-  const first = Math.max(0, count - 8);
-  if (meta.count > meta.recentIndices.length && meta.recentIndices[0] > first) return [first];
-  const have = new Set(meta.recentIndices);
-  const out = [];
-  for (let idx = first; idx < count; idx++) if (!have.has(idx)) out.push(idx);
-  return out;
-}
-
-function isTailUserBoundary(items, i) {
-  const it = items[i];
-  if (!it || it.role !== "user" || (it.kind !== "text" && it.kind !== "image")) return false;
-  const prev = items[i - 1];
-  return !(prev?.role === "user" && (prev?.kind === "text" || prev?.kind === "image") && prev?.seq === it.seq);
-}
-
-function trimTailItems(items, maxBytes, prev = {}, { softBytes = maxBytes, shared } = {}) {
-  let first = items.length;
-  let count = 0;
-  let totalBytes = 0;
-  let tailPrompts = 0;
-  while (first > 0 && count < MAX_ROLLING_TAIL_ITEMS) {
-    const seq = items[first - 1]?.seq;
-    let start = first;
-    let groupBytes = 0;
-    while (start > 0 && items[start - 1]?.seq === seq) {
-      start--;
-      // The prefix and the latest page share item objects. A second array
-      // still owns one pointer per item, plus the weight of unshared items.
-      groupBytes += (shared ? 8 : 0) + (shared?.has(items[start]) ? 0 : itemWeight(items[start]));
-    }
-    const groupLen = first - start;
-    if (totalBytes + groupBytes > maxBytes || (count && count + groupLen > MAX_ROLLING_TAIL_ITEMS)) break;
-    if (count > 0 && totalBytes + groupBytes > softBytes &&
-        (tailPrompts >= ROLLING_TAIL_TARGET_TURNS || count >= ROLLING_TAIL_TARGET_TURN_ITEMS)) {
-      break;
-    }
-    for (let k = start; k < first; k++) {
-      if (isTailUserBoundary(items, k) && isPagePrompt(items[k])) tailPrompts++;
-    }
-    first = start;
-    count += groupLen;
-    totalBytes += groupBytes;
-  }
-  const tail = first === 0 ? items : items.slice(first);
-  const complete = (prev.complete ?? true) && first === 0;
-  let { prefixMaxSeq = 0, minSeq = Infinity, prefixPagePrompts = 0 } = prev;
-  let lastDroppedPrompt = -1;
-  for (let i = 0; i < first; i++) {
-    const it = items[i];
-    const s = it?.seq;
-    if (typeof s === "number") {
-      if (s > prefixMaxSeq) prefixMaxSeq = s;
-      if (s < minSeq) minSeq = s;
-    }
-    if (isTailUserBoundary(items, i) && isPagePrompt(it)) {
-      prefixPagePrompts++;
-      lastDroppedPrompt = i;
-    }
-  }
-  const prefixPromptDistance = lastDroppedPrompt >= 0
-    ? first - lastDroppedPrompt
-    : (prev.prefixPromptDistance > 0 ? prev.prefixPromptDistance + first : 0);
-  for (let i = 0; i < tail.length; i++) {
-    const s = tail[i]?.seq;
-    if (typeof s === "number" && s < minSeq) minSeq = s;
-  }
-  return { items: tail, complete, prefixMaxSeq, minSeq, prefixPagePrompts, prefixPromptDistance, bytes: totalBytes };
-}
-
-function collectTailExtFiles(allItems, tailItems) {
-  if (!Array.isArray(allItems) || !Array.isArray(tailItems) || !tailItems.length) return null;
-  let map = null;
-  const offset = allItems.length - tailItems.length;
-  if (offset >= 0 && allItems[offset]?.id === tailItems[0]?.id &&
-      allItems[allItems.length - 1]?.id === tailItems[tailItems.length - 1]?.id) {
-    for (let i = offset; i < allItems.length; i++) {
-      const it = allItems[i];
-      const meta = externalOutputMetaOf(it);
-      if (meta) (map ??= {})[it.id] = meta;
-    }
-    return map;
-  }
-  const ids = new Set();
-  for (let i = 0; i < tailItems.length; i++) if (tailItems[i]?.id) ids.add(tailItems[i].id);
-  for (let i = 0; i < allItems.length; i++) {
-    const it = allItems[i];
-    if (!ids.has(it?.id)) continue;
-    const meta = externalOutputMetaOf(it);
-    if (meta) (map ??= {})[it.id] = meta;
-  }
-  return map;
-}
-
-function fitRollingTailEntry(baseItems, items, cursor, prev) {
-  const overhead = 4096 + stepsWeightRange(cursor.windowSteps) + stepsWeightRange(cursor.trailingSteps);
-  const avail = MAX_ROLLING_TAIL_ENTRY_BYTES - overhead;
-  if (avail < 0) return null;
-  const soft = Math.max(0, SOFT_ROLLING_TAIL_ENTRY_BYTES - overhead);
-  const reserve = baseItems === items ? 0 :
-    Math.min(Math.floor(avail / 16), Math.min(MAX_ROLLING_TAIL_ITEMS, baseItems.length) * 8);
-  const full = trimTailItems(items, avail - reserve, prev, { softBytes: Math.max(0, soft - reserve) });
-  if (baseItems === items) return { ...full, windowBase: full, bytes: overhead + full.bytes };
-
-  const prefix = trimTailItems(baseItems, avail, prev, { softBytes: soft });
-  const windowBase = trimTailItems(prefix.items, avail - full.bytes, prefix, { shared: new Set(full.items) });
-  return { ...full, windowBase, bytes: overhead + full.bytes + windowBase.bytes };
-}
-
-function tailWindowSlideOffset(committed, maxSteps = 32, maxBytes = 256 * 1024) {
-  const totalBytes = stepsWeightRange(committed);
-  if (committed.length <= ROLLING_SLIDE_STEPS && totalBytes <= ROLLING_SLIDE_BYTES) return 0;
-  let keepStart = committed.length;
-  let keepBytes = 0;
-  while (keepStart > 0 && committed.length - keepStart < maxSteps) {
-    const step = committed[keepStart - 1];
-    if (!step || typeof step !== "object" || !Number.isInteger(step.step_index)) break;
-    const w = stepWeight(step);
-    if (keepBytes + w > maxBytes && committed.length - keepStart > 0) break;
-    keepBytes += w;
-    keepStart--;
-  }
-  while (keepStart > 0 && !Number.isInteger(committed[keepStart - 1]?.step_index)) keepStart--;
-  // Trim only at committed boundaries.
-  if (totalBytes > MAX_ROLLING_WINDOW_BYTES) {
-    while (keepStart < committed.length && stepsWeightRange(committed, keepStart) > MAX_ROLLING_WINDOW_BYTES) {
-      keepStart++;
-    }
-    while (keepStart > 0 && !Number.isInteger(committed[keepStart - 1]?.step_index)) keepStart--;
-  }
-  if (keepStart <= 0) return 0;
-  const baseIdx = committed[keepStart - 1]?.step_index;
-  if (!Number.isInteger(baseIdx)) return 0;
-  for (let i = keepStart; i < committed.length; i++) {
-    if (Number.isInteger(committed[i]?.step_index) && !(baseIdx < committed[i].step_index)) return 0;
-  }
-  return keepStart;
+  saveTieredEntry(listedIncStates, deleteListedIncState, rawId, entry, MAX_LISTED_INC_STATES, MAX_LISTED_INC_BYTES, MAX_LISTED_INC_BYTES, () => listedIncBytes, (b) => { listedIncBytes += b; });
 }
 
 function incExportedHistory(rawId, compact, branch, structural) {
   return historyOf(rawId) + (compact ? ":compact" : "") +
     (branch ? ":branch:" + branch : "") + (structural ? ":rewrite:" + structural : "");
-}
-
-function incCutKey(entry) {
-  return [entry.branch, entry.revision, entry.compact ? 1 : 0, entry.meta.count, entry.meta.maxNumericStep].join("\0");
-}
-
-function incTailKey(entry, native) {
-  const last = entry.meta.lastStep;
-  return [entry.exportedHistory, last?.step_index, last?.created_at, native?.step_count, native?.last_modified_time].join("|");
 }
 
 // A raw cursor can follow a running export, but cannot replay inserted,
@@ -4047,209 +3409,6 @@ const pagingLeaseMinBytes = typeof options.pagingLeaseMinBytes === "number" && o
 const pagingLeaseMs = typeof options.pagingLeaseMs === "number" && options.pagingLeaseMs > 0 ? options.pagingLeaseMs : 15e3;
 const streamTranscriptBytes = typeof options.streamTranscriptBytes === "number" && options.streamTranscriptBytes >= 0 ? options.streamTranscriptBytes : undefined;
 
-const NAV_DECISION_TOOLS = new Set(["AskUserQuestion", "ExitPlanMode", "ask_user"]);
-const NAV_SUPERVISION_TOOLS = new Set(["notify_user", "ask_user", "supervision_finish", "task_review", "ask_escalate"]);
-const NAV_MCP_SERVERS = new Set(MCP_SERVER_NAMES);
-const NAV_AGY_MCP_RE = new RegExp(`^mcp_(?:${MCP_SERVER_NAMES.join("|")})(?:_[0-9a-fA-F]{8,16})?_([a-z][a-z0-9_]*)$`);
-
-function navCanonicalToolName(name) {
-  if (typeof name !== "string") return "";
-  if (name.startsWith("mcp_") && !name.startsWith("mcp__")) {
-    const m = NAV_AGY_MCP_RE.exec(name);
-    if (m) return `mcp__persona__${m[1]}`;
-  }
-  return name;
-}
-
-function navHighlightToolKind(toolName) {
-  const canon = navCanonicalToolName(toolName);
-  if (!canon) return "";
-  const idx = canon.lastIndexOf("__");
-  const bare = idx >= 0 ? canon.slice(idx + 2) : canon;
-  const isPersonaMcp = canon.startsWith("mcp__persona__") || canon.startsWith("mcp__persona_");
-  if (!canon.startsWith("mcp__")) {
-    if (NAV_SUPERVISION_TOOLS.has(canon)) return canon;
-  } else {
-    const rest = canon.slice(5);
-    const sep = rest.indexOf("__");
-    if (sep > 0) {
-      const srv = rest.slice(0, sep).replace(/^plugin_/, "");
-      const tool = rest.slice(sep + 2);
-      if (tool && NAV_MCP_SERVERS.has(srv) && NAV_SUPERVISION_TOOLS.has(tool)) return tool;
-    }
-  }
-  if (NAV_DECISION_TOOLS.has(canon) || (isPersonaMcp && NAV_DECISION_TOOLS.has(bare))) return bare;
-  return "";
-}
-
-function splitWindowItems(prefixItems, fullItems, fallbackCount) {
-  if (!prefixItems.length) return fullItems;
-  const lastBase = prefixItems[prefixItems.length - 1];
-  if (fullItems[prefixItems.length - 1] === lastBase) {
-    return fullItems.slice(prefixItems.length);
-  }
-  const idx = fullItems.lastIndexOf(lastBase);
-  if (idx < 0) return fullItems.slice(fallbackCount);
-  const prefixSet = new Set(prefixItems);
-  const extra = [];
-  for (let i = 0; i <= idx; i++) {
-    if (!prefixSet.has(fullItems[i])) extra.push(fullItems[i]);
-  }
-  const tail = fullItems.slice(idx + 1);
-  return extra.length ? extra.concat(tail) : tail;
-}
-
-function extractNavItems(items, priorRelevantToolUseIds = null, priorTurnAnswers = { count: 0, chars: 0, hasNarration: false }) {
-  const events = [];
-  const answers = [];
-  const relevantToolUseIds = new Set();
-  const itemSeqById = new Map();
-  const toolUseById = new Map();
-  let turnAnswerCount = priorTurnAnswers.count || 0;
-  let turnAnswerChars = priorTurnAnswers.chars || 0;
-  let lastNarrationIdx = -1;
-  let bytes = 0;
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (!it || typeof it !== "object") continue;
-    if (typeof it.id === "string" && it.id) {
-      itemSeqById.set(it.id, it.seq);
-      bytes += 64 + it.id.length * 2;
-    }
-    if (it.kind === "tool_use" && typeof it.tool_use_id === "string" && it.tool_use_id) {
-      toolUseById.set(it.tool_use_id, { id: it.id, seq: it.seq });
-      bytes += 80 + it.tool_use_id.length * 2;
-      const hKind = navHighlightToolKind(it.tool_name);
-      if (hKind) {
-        relevantToolUseIds.add(it.tool_use_id);
-        const compact = {
-          id: it.id,
-          seq: it.seq,
-          role: it.role,
-          kind: "tool_use",
-          tool_name: it.tool_name,
-          tool_use_id: it.tool_use_id,
-          ...(it.wake ? { wake: true } : {}),
-          ...(it.supervision_user ? { supervision_user: true } : {}),
-          ...(it.fold?.supervision_user ? { fold: { supervision_user: true } } : {}),
-        };
-        if (hKind === "task_review" && it.tool_input && typeof it.tool_input === "object") {
-          const ti = {};
-          if (it.tool_input.verdict !== undefined) ti.verdict = it.tool_input.verdict;
-          if (it.tool_input.user_check !== undefined) ti.user_check = it.tool_input.user_check;
-          compact.tool_input = ti;
-        }
-        events.push(compact);
-        bytes += itemWeight(compact);
-      }
-      continue;
-    }
-    if (it.kind === "tool_result" && typeof it.tool_use_id === "string" && it.tool_use_id &&
-        (relevantToolUseIds.has(it.tool_use_id) || priorRelevantToolUseIds?.has(it.tool_use_id))) {
-      const compact = {
-        id: it.id,
-        seq: it.seq,
-        role: it.role,
-        kind: "tool_result",
-        tool_use_id: it.tool_use_id,
-        ...(it.is_error ? { is_error: true } : {}),
-        ...(typeof it.text === "string" ? { text: it.text } : {}),
-        ...(it.wake ? { wake: true } : {}),
-        ...(it.supervision_user ? { supervision_user: true } : {}),
-        ...(it.fold?.supervision_user ? { fold: { supervision_user: true } } : {}),
-      };
-      events.push(compact);
-      bytes += itemWeight(compact);
-      continue;
-    }
-    if (it.role === "user" && (it.kind === "text" || it.kind === "image") && !it.tool_use_id) {
-      turnAnswerCount = 0;
-      turnAnswerChars = 0;
-      lastNarrationIdx = -1;
-      const compact = {
-        id: it.id,
-        seq: it.seq,
-        role: "user",
-        kind: it.kind,
-        ...(it.ts ? { ts: it.ts } : {}),
-        ...(typeof it.text === "string" ? { text: it.text } : {}),
-        ...(it.full_size != null ? { full_size: it.full_size } : {}),
-        ...(it.queued ? { queued: true } : {}),
-        ...(it.wake ? { wake: true } : {}),
-        ...(it.client_msg_id ? { client_msg_id: it.client_msg_id } : {}),
-        ...(it.from ? { from: it.from } : {}),
-        ...(it.source ? { source: it.source } : {}),
-        ...(it.injected != null ? { injected: it.injected } : {}),
-        ...(it.botmux ? { botmux: it.botmux } : {}),
-        ...(it.supervision_user ? { supervision_user: true } : {}),
-        ...(it.fold?.supervision_user ? { fold: { supervision_user: true } } : {}),
-      };
-      events.push(compact);
-      bytes += itemWeight(compact);
-      continue;
-    }
-    if (it.wake === true || it.supervision_user === true || it.fold?.supervision_user === true ||
-        it.injected != null || it.source?.kind === "supervision") {
-      if (it.wake === true) {
-        turnAnswerCount = 0;
-        turnAnswerChars = 0;
-        lastNarrationIdx = -1;
-      }
-      const compact = {
-        id: it.id,
-        seq: it.seq,
-        role: it.role,
-        kind: it.kind,
-        ...(typeof it.text === "string" ? { text: safeSliceUtf16(it.text, 4096) } : {}),
-        ...(it.wake ? { wake: true } : {}),
-        ...(it.supervision_user ? { supervision_user: true } : {}),
-        ...(it.fold?.supervision_user ? { fold: { supervision_user: true } } : {}),
-        ...(it.injected != null ? { injected: it.injected } : {}),
-        ...(it.source ? { source: it.source } : {}),
-      };
-      events.push(compact);
-      bytes += itemWeight(compact);
-      continue;
-    }
-    if (it.role === "assistant" && it.kind === "text" && !it.tool_use_id && !it.from &&
-        it.injected == null && !it.source && !it.supervision_user && !it.is_error &&
-        typeof it.text === "string" && it.text.trim()) {
-      const prose = navExtractIndexProse(it.text);
-      if (!prose) continue;
-      if (it.narration) {
-        if (turnAnswerCount === 0) {
-          const text = boundNavAnswerText(it.text, prose, 1024);
-          const compact = { id: it.id, seq: it.seq, role: "assistant", kind: "text", text, narration: true };
-          if (lastNarrationIdx >= 0) {
-            bytes -= itemWeight(answers[lastNarrationIdx]);
-            answers[lastNarrationIdx] = compact;
-          } else {
-            lastNarrationIdx = answers.length;
-            answers.push(compact);
-          }
-          bytes += itemWeight(compact);
-        }
-      } else if (turnAnswerCount < 4 && turnAnswerChars < 4096) {
-        const text = boundNavAnswerText(it.text, prose, 4096);
-        const compact = { id: it.id, seq: it.seq, role: "assistant", kind: "text", text };
-        answers.push(compact);
-        bytes += itemWeight(compact);
-        turnAnswerCount++;
-        turnAnswerChars += text.length;
-      }
-    }
-  }
-  return {
-    events,
-    answers,
-    relevantToolUseIds,
-    itemSeqById,
-    toolUseById,
-    turnAnswers: { count: turnAnswerCount, chars: turnAnswerChars },
-    bytes,
-  };
-}
-
 async function advanceNavHighlightIndexAsync(rawId, opts = {}) {
   const initial = navHighlightIndexes.get(rawId);
   if (stopped || archived.has(rawId) || !initial || initial.sentMsgVersion !== sentMsgVersionOf(rawId) || !rollingEligible(rawId)) return null;
@@ -4685,221 +3844,12 @@ function resolveValidCheckpointContext(rawId, tailEntry) {
   return { bDir, ver, cpIndex, tailComplete, history, toSeq, rtState, metaSource };
 }
 
-function findBlockByMaxSeq(blocks, seq) {
-  let lo = 0, hi = blocks.length - 1, ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (blocks[mid].maxStepSeq >= seq) { ans = mid; hi = mid - 1; }
-    else lo = mid + 1;
-  }
-  if (ans < 0) return -1;
-  while (ans < blocks.length && (blocks[ans].itemCount === 0 || blocks[ans].itemEndSeq < seq)) ans++;
-  return ans < blocks.length ? ans : -1;
+const cpHelpers = { resolveValidCheckpointContext, sentMsgVersionOf, steeredInputFor, clientMsgIdFor };
+function tryCheckpointItemsAsync(rawId, params, priority, signal, tailEntry) {
+  return mapTryCheckpointItemsAsync(cpHelpers, rawId, params, priority, signal, tailEntry);
 }
-
-function findLastBlockBeforeSeq(blocks, seq) {
-  let lo = 0, hi = blocks.length - 1, ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const s = blocks[mid].itemStartSeq;
-    if (s > 0 && s < seq) { ans = mid; lo = mid + 1; }
-    else if (s === 0 && blocks[mid].minStepSeq < seq) { ans = mid; lo = mid + 1; }
-    else hi = mid - 1;
-  }
-  while (ans >= 0 && blocks[ans].itemCount === 0) ans--;
-  return ans;
-}
-
-function findLastBlockAtOrBeforeSeq(blocks, seq) {
-  let lo = 0, hi = blocks.length - 1, ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const s = blocks[mid].itemStartSeq;
-    if (s > 0 && s <= seq) { ans = mid; lo = mid + 1; }
-    else if (s === 0 && blocks[mid].minStepSeq <= seq) { ans = mid; lo = mid + 1; }
-    else hi = mid - 1;
-  }
-  while (ans >= 0 && blocks[ans].itemCount === 0) ans--;
-  return ans;
-}
-
-async function mapCheckpointRangeAsync(rawId, ctx, bStart, bEnd, opts) {
-  const { bDir, ver, cpIndex, rtState } = ctx;
-  const blocks = cpIndex.blocks;
-  const firstBlk = blocks[bStart];
-  const lastBlk = blocks[bEnd];
-  // Only a newest page can extend the final block through a validated append.
-  const atTip = bEnd === blocks.length - 1;
-  const stepEnd = atTip ? ctx.metaSource.meta.count : lastBlk.nextStepIndex;
-  const byteEnd = atTip ? ver.size : lastBlk.nextByteOffset;
-  const cached = getCachedTranscriptSteps(ver.target, cpIndex);
-  // A rolling cursor may be ahead of the parsed snapshot. Its append starts
-  // at the index's byte boundary, so keep the cached blocks and read just that suffix.
-  const cachedEnd = !cached ? firstBlk.stepIndex : cached.length >= stepEnd ? stepEnd : cpIndex.stepCount;
-  let sliceSteps = cached?.slice(firstBlk.stepIndex, cachedEnd);
-  if (cachedEnd < stepEnd) {
-    const byteStart = cached ? cpIndex.byteLength : firstBlk.byteOffset;
-    const suffix = await readCheckpointSliceAsync(ver.target, byteStart, byteEnd, stepEnd - cachedEnd, opts);
-    if (!suffix) {
-      clearCheckpointIndexes(ver.target);
-      return null;
-    }
-    sliceSteps = sliceSteps ? sliceSteps.concat(suffix) : suffix;
-  }
-  sliceSteps = applyHandoffIdentities(sliceSteps, cpIndex.branch || "", bDir, firstBlk.stepIndex);
-  const isSteeredInput = steeredInputFor(rawId);
-  const mapped = await stepsToItemsAsync(sliceSteps, {
-    brainDir: bDir,
-    full: opts.full === true,
-    includeMedia: true,
-    deferExternalSize: opts.full !== true,
-    clientMsgIdFor: clientMsgIdFor(rawId),
-    ...(isSteeredInput ? { isSteeredInput } : {}),
-    ...(opts.targetItemId ? { targetItemId: opts.targetItemId } : {}),
-    stepOffset: firstBlk.stepIndex,
-    resumeState: firstBlk.mapState,
-    resumeItems: [],
-    skipCache: true,
-    turnEnded: atTip && rtState.turnEnded,
-    signal: opts.signal,
-    priority: opts.priority,
-  });
-  if (!opts.targetItemId) {
-    const items = bStart > 0
-      ? mapped.items.filter((it) => !(it.kind === "turn_duration" && it.seq < firstBlk.minStepSeq))
-      : mapped.items.slice();
-    if (lastBlk.closedPendingReply && !atTip &&
-        (bStart === 0 || lastBlk.closedPendingReply.seq >= firstBlk.minStepSeq)) {
-      const id = `${lastBlk.closedPendingReply.line}#turn_duration`;
-      if (!items.some((it) => it.id === id)) insertTurnDuration(items, lastBlk.closedPendingReply);
-    }
-    return items;
-  }
-  const found = mapped.items.find((it) => it.id === opts.targetItemId);
-  if (found) return found;
-  if (lastBlk.closedPendingReply && `${lastBlk.closedPendingReply.line}#turn_duration` === opts.targetItemId) {
-    return finishTurnDuration({ items: [], toSeq: lastBlk.maxStepSeq }, lastBlk.closedPendingReply, true, Infinity).items[0] || null;
-  }
-  return null;
-}
-
-async function tryCheckpointItemsAsync(rawId, params, priority, signal, tailEntry) {
-  if (!params || params.user_inputs || params.strict_read) return null;
-  const hasBefore = typeof params.before_seq === "number" && params.before_seq > 0;
-  const hasThrough = typeof params.through_seq === "number" && params.through_seq > 0;
-  const hasAfter = params.after_seq != null;
-  const newest = !hasBefore && !hasThrough && !hasAfter;
-  if (newest && !(params.turns > 0 || params.limit > 0)) return null;
-  const ctx = resolveValidCheckpointContext(rawId, tailEntry);
-  if (!ctx) return null;
-  const { bDir, ver, cpIndex, tailComplete, history, toSeq } = ctx;
-  const fullCacheKey = `${bDir}|0|1|${history}|m${sentMsgVersionOf(rawId)}`;
-  if (!newest && hasCachedTranscript(ver.target) && hasCachedItems(fullCacheKey)) return null;
-  const blocks = cpIndex.blocks;
-
-  if (hasThrough) {
-    const from = typeof params.from_seq === "number" ? params.from_seq : 1;
-    const through = params.through_seq;
-    if (!tailComplete && through > cpIndex.maxSeq) return null;
-    const bStart = findBlockByMaxSeq(blocks, from);
-    const bEnd = findLastBlockAtOrBeforeSeq(blocks, through);
-    if (bStart < 0 || bEnd < 0 || bStart > bEnd) return page([], params, { history, toSeq });
-    let bSliceEnd = bStart;
-    let strictAfterStart = 0;
-    while (bSliceEnd < bEnd && strictAfterStart <= 1000) {
-      bSliceEnd++;
-      strictAfterStart += blocks[bSliceEnd].itemCount;
-    }
-    if (!tailComplete && (bSliceEnd === blocks.length - 1 || blocks[bSliceEnd].hasUnclosedTailReply)) return null;
-    const sliceItems = await mapCheckpointRangeAsync(rawId, ctx, bStart, bSliceEnd, { full: false, signal, priority });
-    if (!sliceItems) return null;
-    const out = page(sliceItems, params, { history, toSeq });
-    if (bSliceEnd < bEnd && !out.more) return null;
-    if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
-    return out;
-  }
-
-  if (hasAfter) {
-    if (params.after_seq >= toSeq) return page([], params, { history, toSeq });
-    const bStart = findBlockByMaxSeq(blocks, params.after_seq + 1);
-    if (bStart < 0) return tailComplete ? page([], params, { history, toSeq }) : null;
-    let bSliceEnd = bStart;
-    let strictAfterStart = 0;
-    while (bSliceEnd < blocks.length - 1 && strictAfterStart <= 500) {
-      bSliceEnd++;
-      strictAfterStart += blocks[bSliceEnd].itemCount;
-    }
-    if (!tailComplete && (bSliceEnd === blocks.length - 1 || blocks[bSliceEnd].hasUnclosedTailReply)) return null;
-    const sliceItems = await mapCheckpointRangeAsync(rawId, ctx, bStart, bSliceEnd, { full: false, signal, priority });
-    if (!sliceItems) return null;
-    const out = page(sliceItems, params, { history, toSeq });
-    if (bSliceEnd < blocks.length - 1 && !out.more_after) return null;
-    if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
-    return out;
-  }
-
-  const beforeSeq = params.before_seq;
-  if (hasBefore && !tailComplete && beforeSeq > cpIndex.maxSeq) return null;
-  const bEnd = newest ? blocks.length - 1 : findLastBlockBeforeSeq(blocks, beforeSeq);
-  if (bEnd < 0) {
-    if (cpIndex.minSeq > 0 && beforeSeq <= cpIndex.minSeq) return { items: [], has_more: false, history, to_seq: 0 };
-    return null;
-  }
-  if (hasBefore && !tailComplete && (bEnd === blocks.length - 1 || blocks[bEnd].hasUnclosedTailReply)) return null;
-
-  // The tip contributes a whole block. A before cursor may cut anywhere in
-  // its block, so only count complete blocks strictly before it.
-  const turns = params.turns > 0;
-  const want = turns ? Math.min(Math.max(1, Math.floor(params.turns)), 10) : Infinity;
-  const maxItems = turns
-    ? (params.limit > 0 ? Math.min(Math.max(1, Math.floor(params.limit)), 2000) : 2000)
-    : (params.limit > 0 ? Math.min(params.limit, 500) : 80);
-  let bStart = bEnd;
-  let itemCount = newest ? blocks[bEnd].itemCount : 0;
-  let prompts = newest ? blocks[bEnd].pagePromptCount : 0;
-  while (bStart > 0 && itemCount < maxItems && prompts < want) {
-    const block = blocks[--bStart];
-    itemCount += block.itemCount;
-    prompts += block.pagePromptCount;
-  }
-  const sliceItems = await mapCheckpointRangeAsync(rawId, ctx, bStart, bEnd, { full: false, signal, priority });
-  if (!sliceItems) return null;
-  const hasEarlier = cpIndex.minSeq > 0 && cpIndex.minSeq < blocks[bStart].minStepSeq;
-  const out = page(sliceItems, params, { history, toSeq });
-  if (bStart > 0 && hasEarlier) out.has_more = true;
-  if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
-  return out;
-}
-
-async function tryCheckpointItemAsync(rawId, itemId, priority, signal) {
-  if (typeof itemId !== "string" || !itemId) return null;
-  const m = /^(\d+)(?:@|#)/.exec(itemId);
-  if (!m) return null;
-  const targetSeq = Number(m[1]);
-  if (!(targetSeq > 0)) return null;
-  const tailEntry = rollingTails.get(rawId);
-  const ctx = resolveValidCheckpointContext(rawId, tailEntry);
-  if (!ctx) return null;
-  const { bDir, ver, cpIndex, history } = ctx;
-  if (targetSeq > cpIndex.maxSeq) return null;
-  const fullCacheKey = `${bDir}|0|1|${history}|m${sentMsgVersionOf(rawId)}`;
-  if (hasCachedTranscript(ver.target) && hasCachedItems(fullCacheKey)) return null;
-  const blocks = cpIndex.blocks;
-  let lo = 0, hi = blocks.length - 1, foundBlk = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (targetSeq < blocks[mid].minStepSeq) hi = mid - 1;
-    else if (targetSeq > blocks[mid].maxStepSeq) lo = mid + 1;
-    else { foundBlk = mid; break; }
-  }
-  if (foundBlk < 0) return null;
-  if (!ctx.tailComplete && (foundBlk === blocks.length - 1 || blocks[foundBlk].hasUnclosedTailReply)) return null;
-  return mapCheckpointRangeAsync(rawId, ctx, foundBlk, foundBlk, {
-    full: true,
-    targetItemId: itemId,
-    signal,
-    priority,
-  });
+function tryCheckpointItemAsync(rawId, itemId, priority, signal) {
+  return mapTryCheckpointItemAsync(cpHelpers, rawId, itemId, priority, signal, rollingTails.get(rawId));
 }
 
 // A live turn owns an immutable, already projected base. Only the ACP
