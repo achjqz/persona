@@ -214,8 +214,28 @@ class ExtensionsCiWiringTests(unittest.TestCase):
         guards = job(self.text, "guards")
         self.assertIn("Reject extension version downgrades against the PR base", guards)
         self.assertIn("github.event.pull_request.base.sha", guards)
-        self.assertIn('git fetch --no-tags --filter=blob:none origin "$BASE_SHA"', guards)
+        self.assertIn("github.event.pull_request.head.sha", guards)
+        self.assertIn("fetch-depth: 2", guards)
+        self.assertIn("git rev-list --parents -n 1 HEAD", guards)
+        self.assertIn('"$GITHUB_SHA $BASE_SHA $HEAD_SHA"', guards)
+        self.assertNotIn("git fetch", guards)
         self.assertIn("manifest.py check-bump \"$BASE_SHA\"", guards)
+
+    def test_guard_inputs_and_uncached_race_tests(self):
+        guards = job(self.text, "guards")
+        self.assertIn("timeout-minutes: 15", guards)
+        self.assertIn("filter: blob:none", guards)
+        self.assertIn("check-layout.py --tracked-root", guards)
+        sparse = guards.split("sparse-checkout: |", 1)[1].split("- uses:", 1)[0].split()
+        for tree in (".github", "catalog", "extensions", "pluginkit", "schema", "scripts", "sdk", "tools"):
+            self.assertIn(tree, sparse)
+        cache = guards.split("cache-dependency-path: |", 1)[1].split("- name:", 1)[0].split()
+        for module in ("tools", "pluginkit", "sdk/go"):
+            self.assertIn(f"{module}/go.mod", cache)
+            self.assertIn(f"{module}/go.sum", cache)
+        for module in ("tools", "pluginkit"):
+            self.assertIn(f"go -C {module} vet ./...", guards)
+            self.assertIn(f"go -C {module} test -race -count=1 ./...", guards)
 
     def test_every_changed_extension_must_report_its_packaged_version(self):
         self.assertIn('python3 -I scripts/extensions/check-program-version.py "$EXT_ID"', job(self.text, "test-extension"))

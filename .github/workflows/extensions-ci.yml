@@ -161,22 +161,41 @@ jobs:
   guards:
     name: Extension repository guards
     needs: [select]
-    runs-on: persona-linux-fast
+    # Run the CPU-intensive race scans away from concurrent extension checkouts.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Keep both merge parents for the exact PR comparison. Cone mode also
+          # checks out root files. Include every tree scanned by the guards.
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: |
+            .github
+            catalog
+            extensions
+            pluginkit
+            schema
+            scripts
+            sdk
+            tools
       - uses: actions/setup-go@v5
         with:
           go-version-file: pluginkit/go.mod
           cache-dependency-path: |
+            pluginkit/go.mod
             pluginkit/go.sum
+            tools/go.mod
             tools/go.sum
+            sdk/go/go.mod
             sdk/go/go.sum
       - name: Layout, isolation, manifest, hub-tools, l10n, and icon checks
         run: |
-          python3 -I scripts/extensions/check-layout.py
+          python3 -I scripts/extensions/check-layout.py --tracked-root
+          python3 -I scripts/extensions/test-layout.py
+          python3 -I scripts/extensions/test-manifest.py VersionBumpGuardTests
           python3 -I scripts/extensions/check-isolation.py
           python3 -I scripts/extensions/test-isolation.py
           python3 -I scripts/extensions/manifest.py check
@@ -200,11 +219,19 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
         run: |
           set -euo pipefail
-          git fetch --no-tags --filter=blob:none origin "$BASE_SHA"
+          parents=$(git rev-list --parents -n 1 HEAD)
+          if [[ "$parents" != "$GITHUB_SHA $BASE_SHA $HEAD_SHA" ]]; then
+            echo "Expected the event merge with its exact base and PR head." >&2
+            exit 1
+          fi
           python3 -I scripts/extensions/manifest.py check-bump "$BASE_SHA"
       - name: Validate tools and pluginkit Go modules
+        env:
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           go -C tools vet ./...
           go -C tools test -race -count=1 ./...
