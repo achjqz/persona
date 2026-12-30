@@ -193,6 +193,21 @@ func TestViolationRouteV07_DedupByQuoteAndWindow(t *testing.T) {
 	}
 }
 
+func TestViolationRouteV07_PlainFastHotIsNotACorrectionCount(t *testing.T) {
+	st := &store.State{Entries: map[string]*entry.Entry{}}
+	st.Entries["i-calm"] = &entry.Entry{
+		ID: "i-calm", Facet: entry.Interaction, Grain: entry.Action, Type: "rule",
+		Text: "End the reply after the result", Flags: []string{"fast_hot:2026-11-25"},
+		Evidence: []entry.Evidence{
+			v07Ev("2026-11-03", entry.SrcAssistant, "chats/persona-2", "End after the result"),
+			v07Ev("2026-11-12", entry.SrcAssistant, "chats/persona-3", "End after the result again"),
+		},
+	}
+	if events, days, pass := ViolationRouteV07(st, []string{"i-calm"}, "2026-11-30"); len(events) != 0 || days != 0 || pass {
+		t.Fatalf("plain pending requirement counted as correction: events=%d days=%d pass=%t", len(events), days, pass)
+	}
+}
+
 func TestEntityVersions_AppendIdempotentTornTailAndAsOf(t *testing.T) {
 	dir := t.TempDir()
 	st := v07Fixture()

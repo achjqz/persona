@@ -539,8 +539,9 @@ type Entry struct {
 	Clock           ClockKind `json:"clock,omitempty"`
 	GuardrailExempt bool      `json:"guardrail_exempt,omitempty"`
 	LedgerRef       string    `json:"ledger_ref,omitempty"`
-	// LedgerMapSuggestion is the latest daily ledger-map destination judgment
-	// for this entry. It is advisory only and never a supervisor disposition.
+	// MapSuggestion is a recomputable daily-map cache, not part of the lossless
+	// event/compact commitment. If absent after replay or compaction, the list
+	// reports that daily mapping has not produced a suggestion yet.
 	MapSuggestion *LedgerMapSuggestion `json:"ledger_map_suggestion,omitempty"`
 	TrustLevel    string               `json:"trust_level,omitempty"`
 

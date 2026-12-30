@@ -901,7 +901,7 @@ func (c *Curator) applyLiveDeltaFastObserveLocked(ev store.LiveDeltaEvent, activ
 	if entry.IsDurableEntry(cand) && !entry.IsDurableEntry(merged) {
 		needMut = true
 	}
-	wantHot := ev.FastHot && ev.Day != "" && entry.KindOf(merged) == entry.KindRules
+	wantHot := ev.FastHot && ev.Day != ""
 	if needMut || wantHot {
 		merged = c.mutateEntry(obsID)
 		if entry.IsDurableEntry(cand) && !entry.IsDurableEntry(merged) {
