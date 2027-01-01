@@ -29,6 +29,7 @@ struct AppearanceSection: View {
     @StoredValue(CompactFloatingChromePrefs.enabledKey) private var compactFloatingChrome = CompactFloatingChromePrefs.enabledByDefault
     @StoredValue(DuoTrailingActionRailPrefs.enabledKey) private var duoTrailingActionRail = DuoTrailingActionRailPrefs.enabledByDefault
     #endif
+    @StoredValue(ReplyModelWarningPrefs.hiddenKey) private var hideReplyModelMismatch = ReplyModelWarningPrefs.hiddenByDefault
     @StoredValue(ScreenshotBannerPrefs.enabledKey) private var screenshotBanner = ScreenshotBannerPrefs.enabledByDefault
 
     private var agentBackdropBinding: Binding<AgentIconPrefs.Backdrop> {
@@ -148,6 +149,10 @@ struct AppearanceSection: View {
                     CaptureHeaderSettingsPreview(enabled: screenshotBanner)
                 }
                 #endif
+                SettingsSwitchRow(title: String(localized: "Hide Model Mismatch Warnings"),
+                                  detail: String(localized: "Show replies from a different model name as an ordinary model label instead of a warning banner on this device. Tapping the label still opens the full model details."),
+                                  symbol: Theme.Icon.model, tint: Theme.Hue.orange,
+                                  accessibilityID: "settings-hide-reply-model-mismatch", isOn: $hideReplyModelMismatch)
             }
             .bareListRow()
         } header: {
