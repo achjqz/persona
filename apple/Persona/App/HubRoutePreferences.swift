@@ -1,33 +1,72 @@
 import Foundation
 import os
+import PersonaWire
 
 extension HubRoute {
     enum Transport: String, Hashable, Sendable, CaseIterable {
         case wifi, cellular, wired, other
     }
 
-    /// Bounded persistence of the last-connected route URL per `(group, transport)` so cold starts probe the last
-    /// working address first instead of starting from an unreachable candidate. Purely an ordering hint: every dial
-    /// still verifies the candidate against the current registry and `/api/v1/health`.
+    /// Bounded persistence of the last-connected route URL per `(group, transport)` backed by `StateCache` + an
+    /// in-memory map so neither cold start nor route callbacks perform disk I/O or `UserDefaults` writes on the
+    /// main actor. Purely an ordering hint: every dial still verifies the candidate against the current registry
+    /// and `/api/v1/health`.
     nonisolated final class PreferenceStore: @unchecked Sendable {
         static let shared = PreferenceStore()
-        static let storageKey = "hub.route.preferred.v1"
+        static let cacheName = "hub-route-preferred"
         private static let maxGroups = 32
 
-        private let defaults: UserDefaults
-        private let key: String
-        private let lock = OSAllocatedUnfairLock(initialState: ())
-
-        init(defaults: UserDefaults = .standard, key: String = storageKey) {
-            self.defaults = defaults
-            self.key = key
+        private enum PendingEdit {
+            case set(String)
+            case clear
         }
 
+        private struct State {
+            var loaded = false
+            var map: [String: [String: String]] = [:]
+            var pendingEdits: [String: [String: PendingEdit]] = [:]
+            var waiters: [CheckedContinuation<Void, Never>] = []
+        }
+
+        private let cacheName: String
+        private let folder: URL?
+        private let state = OSAllocatedUnfairLock(initialState: State())
+
+        init(cacheName: String = cacheName, folder: URL? = nil) {
+            self.cacheName = cacheName
+            self.folder = folder
+            CacheWrites.enqueue {
+                self.loadFromDisk()
+            }
+        }
+
+        /// Awaits completion of the one-time background `StateCache` load without blocking the caller's thread.
+        func waitUntilLoaded() async {
+            if state.withLock({ $0.loaded }) { return }
+            await withCheckedContinuation { continuation in
+                let resumeNow = state.withLock { s -> Bool in
+                    if s.loaded { return true }
+                    s.waiters.append(continuation)
+                    return false
+                }
+                if resumeNow { continuation.resume() }
+            }
+        }
+
+        /// Pure in-memory lookup (zero disk I/O).
+        func preferred(group: String, transport: Transport) -> String? {
+            state.withLock { s in
+                guard let urlKey = s.map[group]?[transport.rawValue], !urlKey.isEmpty else { return nil }
+                return urlKey
+            }
+        }
+
+        /// Pure in-memory snapshot for one group (zero disk I/O).
         func load(group: String) -> [Transport: String] {
-            lock.withLock {
-                guard let all = readAll()[group] else { return [:] }
+            state.withLock { s in
+                guard let perTransport = s.map[group] else { return [:] }
                 var out: [Transport: String] = [:]
-                for (rawTransport, urlKey) in all {
+                for (rawTransport, urlKey) in perTransport {
                     if let transport = Transport(rawValue: rawTransport), !urlKey.isEmpty {
                         out[transport] = urlKey
                     }
@@ -36,33 +75,72 @@ extension HubRoute {
             }
         }
 
+        /// Updates the in-memory cache immediately and persists off the main actor via `StateCache.saveIfChanged`.
         func save(_ urlKey: String?, group: String, transport: Transport) {
-            lock.withLock {
-                var all = readAll()
-                var perTransport = all[group] ?? [:]
-                let next = urlKey?.isEmpty == false ? urlKey : nil
-                guard perTransport[transport.rawValue] != next else { return }
-                perTransport[transport.rawValue] = next
-                if perTransport.isEmpty {
-                    all.removeValue(forKey: group)
-                } else {
-                    all[group] = perTransport
-                    if all.count > Self.maxGroups {
-                        for drop in all.keys.sorted().prefix(all.count - Self.maxGroups) where drop != group {
-                            all.removeValue(forKey: drop)
-                        }
-                    }
+            let next = urlKey?.isEmpty == false ? urlKey : nil
+            let snapshot = state.withLock { s -> [String: [String: String]]? in
+                let changed = Self.apply(next, group: group, transport: transport.rawValue, to: &s.map)
+                if !s.loaded {
+                    var groupEdits = s.pendingEdits[group] ?? [:]
+                    groupEdits[transport.rawValue] = next.map(PendingEdit.set) ?? .clear
+                    s.pendingEdits[group] = groupEdits
+                    return nil
                 }
-                if let data = try? JSONEncoder().encode(all) {
-                    defaults.set(data, forKey: key)
-                }
+                return changed ? s.map : nil
+            }
+            if let snapshot {
+                StateCache.saveIfChanged(cacheName, snapshot, in: folder)
             }
         }
 
-        private func readAll() -> [String: [String: String]] {
-            guard let data = defaults.data(forKey: key),
-                  let decoded = try? JSONDecoder().decode([String: [String: String]].self, from: data) else { return [:] }
-            return decoded
+        private func loadFromDisk() {
+            let disk = StateCache.load(cacheName, as: [String: [String: String]].self, in: folder) ?? [:]
+            let (waiters, dirtySnapshot) = state.withLock { s -> ([CheckedContinuation<Void, Never>], [String: [String: String]]?) in
+                var merged = disk
+                let hadPendingEdits = !s.pendingEdits.isEmpty
+                for (group, edits) in s.pendingEdits {
+                    for (rawTransport, edit) in edits {
+                        let resolved: String? = switch edit {
+                        case .set(let urlKey): urlKey
+                        case .clear: nil
+                        }
+                        _ = Self.apply(resolved, group: group, transport: rawTransport, to: &merged)
+                    }
+                }
+                s.map = merged
+                s.pendingEdits.removeAll()
+                s.loaded = true
+                let waiters = s.waiters
+                s.waiters.removeAll()
+                return (waiters, hadPendingEdits ? merged : nil)
+            }
+            if let dirtySnapshot, let url = StateCache.fileURL(cacheName, in: folder),
+               let data = try? CacheWrites.encoder.encode(dirtySnapshot) {
+                CacheWrites.writeIfChanged(data, to: url)
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+
+        private static func apply(
+            _ urlKey: String?,
+            group: String,
+            transport: String,
+            to all: inout [String: [String: String]]
+        ) -> Bool {
+            var perTransport = all[group] ?? [:]
+            guard perTransport[transport] != urlKey else { return false }
+            perTransport[transport] = urlKey
+            if perTransport.isEmpty {
+                all.removeValue(forKey: group)
+            } else {
+                all[group] = perTransport
+                if all.count > Self.maxGroups {
+                    for drop in all.keys.sorted().prefix(all.count - Self.maxGroups) where drop != group {
+                        all.removeValue(forKey: drop)
+                    }
+                }
+            }
+            return true
         }
     }
 
@@ -97,24 +175,36 @@ extension HubRoute {
         init(group: String? = nil, store: PreferenceStore? = nil) {
             self.persistedGroup = group
             self.store = store
-            if let group, let store {
-                for (transport, urlKey) in store.load(group: group) {
-                    histories[transport] = History(preferred: urlKey)
-                }
+        }
+
+        func warmPersistedHints() async {
+            await store?.waitUntilLoaded()
+        }
+
+        private func effectivePreferred(on transport: Transport) -> String? {
+            if let preferred = histories[transport]?.preferred {
+                return preferred
             }
+            guard let persistedGroup, let store else { return nil }
+            return store.preferred(group: persistedGroup, transport: transport)
         }
 
         func order(_ candidates: [Candidate], on transport: Transport) -> [Candidate] {
-            guard candidates.count > 1, !HubRoute.usesManualOrder(candidates), let history = histories[transport] else {
+            guard candidates.count > 1, !HubRoute.usesManualOrder(candidates) else {
+                return candidates
+            }
+            let history = histories[transport]
+            let preferred = effectivePreferred(on: transport)
+            guard history != nil || preferred != nil else {
                 return candidates
             }
             let now = ContinuousClock.now
             let indexed = candidates.enumerated().map { index, candidate -> (index: Int, candidate: Candidate, preferred: Bool, rtt: Duration?) in
                 let key = HubRoute.key(candidate.url)
-                let sample = history.samples[key]
+                let sample = history?.samples[key]
                 let freshRTT = sample.flatMap { now - $0.measured < .seconds(1800) ? $0.rtt : nil }
                 let deferred = sample?.deferredUntil.map { now < $0 } ?? false
-                let isPreferred = key == history.preferred && !deferred
+                let isPreferred = key == preferred && !deferred
                 return (index, candidate, isPreferred, freshRTT)
             }
             return indexed.sorted { a, b in
@@ -148,9 +238,10 @@ extension HubRoute {
                 histories[transport] = history
                 persist(preferred: key, on: transport)
             } else {
-                guard histories[transport]?.samples[key] != nil || histories[transport]?.preferred == key else { return }
+                let isCurrentPreferred = effectivePreferred(on: transport) == key
+                guard histories[transport]?.samples[key] != nil || isCurrentPreferred else { return }
                 histories[transport]?.samples[key]?.deferredUntil = ContinuousClock.now.advanced(by: .seconds(900))
-                if histories[transport]?.preferred == key {
+                if isCurrentPreferred {
                     histories[transport]?.preferred = nil
                     persist(preferred: nil, on: transport)
                 }

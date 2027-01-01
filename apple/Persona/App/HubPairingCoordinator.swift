@@ -1021,6 +1021,15 @@ final class HubPairingCoordinator {
             + "不要再安排下一次唤醒，回复一句「循环已停止」即可。") // i18n-ignore
     }
 
+    /// Reconciles per-group translation availability without triggering a full snapshot refresh.
+    func refreshTranslationSwitches(in model: AppModel) {
+        for link in links {
+            if let api = model.api(link.group) {
+                Task { await TranslationSwitch.shared.read(api) }
+            }
+        }
+    }
+
     /// Everything again from every group's hub (pull to refresh, coming back to the app).
     func refresh(in model: AppModel) async {
         guard let api = model.api else { return }
@@ -1030,7 +1039,7 @@ final class HubPairingCoordinator {
         // shows here when the user comes back.
         if model.assistantConfig != nil { Task { await model.refreshAssistant() } }
         for link in links { model.scheduleManagerRosterRefresh(link.group) }
-        for link in links { if let api = model.api(link.group) { Task { await TranslationSwitch.shared.read(api) } } }
+        refreshTranslationSwitches(in: model)
         Task {
             let writes = model.muteWrites, saves = model.notifyPrefsWrites
             if let p = try? await api.notifyPrefs(device: PushRegistrar.deviceID) {

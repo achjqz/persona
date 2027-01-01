@@ -160,7 +160,7 @@ struct PersonaApp: App {
         .onChange(of: phase, initial: true) { old, new in
             if new == .active {
                 // Tier 1 (always immediate): registry, live sockets, Live Activity, clipboard offer, and core refresh.
-                let wasSuspended = backgroundSuspend.becameActive()
+                let wasSuspended = backgroundSuspend.becameActive() || model.areLinksSuspended
                 model.retryRegistry() // launched in the background before the first unlock: the pairing reads now
                 let needsRefresh: Bool
                 if old == new || wasSuspended {
@@ -180,6 +180,9 @@ struct PersonaApp: App {
                 #endif
                 if needsRefresh {
                     Task { await model.refresh() }
+                } else if old != new {
+                    // Settings without WebSocket push updates (translation availability) still reconcile on quick returns.
+                    model.refreshTranslationSwitches()
                 }
 
                 // Tier 2 (deferred on cold launch so first frame & WS connect are uncontended; cooled down on brief
@@ -374,8 +377,10 @@ final class BackgroundSuspendController {
         grace: Duration = defaultGrace,
         beginTask: @escaping BeginTask = { onExpire in
             #if os(iOS)
-            UIApplication.shared.beginBackgroundTask(withName: "persona.suspend-grace") {
-                Task { @MainActor in onExpire() }
+            UIApplication.shared.beginBackgroundTask(withName: "persona.suspend-grace") { @Sendable in
+                MainActor.assumeIsolated {
+                    onExpire()
+                }
             }
             #else
             .invalid
@@ -406,6 +411,10 @@ final class BackgroundSuspendController {
             suspendNow(suspend)
             return
         }
+        guard !didSuspendLinks else {
+            endTask(taskID)
+            return
+        }
         backgroundTaskID = taskID
         let grace = self.grace
         suspendTask = Task { @MainActor [weak self] in
@@ -428,15 +437,22 @@ final class BackgroundSuspendController {
     }
 
     private func suspendNow(_ suspend: @MainActor () -> Void) {
-        cancelPending()
-        guard !didSuspendLinks else { return }
-        didSuspendLinks = true
-        suspend()
+        suspendTask?.cancel()
+        suspendTask = nil
+        if !didSuspendLinks {
+            didSuspendLinks = true
+            suspend()
+        }
+        endBackgroundTaskIfNeeded()
     }
 
     private func cancelPending() {
         suspendTask?.cancel()
         suspendTask = nil
+        endBackgroundTaskIfNeeded()
+    }
+
+    private func endBackgroundTaskIfNeeded() {
         if backgroundTaskID != .invalid {
             let id = backgroundTaskID
             backgroundTaskID = .invalid

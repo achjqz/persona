@@ -529,12 +529,22 @@ extension AppModel {
         return client
     }
 
+    /// Whether links are currently suspended (including suspension triggered by a background wake lease while the
+    /// foreground grace window was still pending, or a link initialized while the app was in the background).
+    var areLinksSuspended: Bool {
+        linksSuspendedAt != nil || links.contains { $0.live.suspended }
+    }
+
     /// Back in the app before background suspension closed the sockets (or from `.inactive`, e.g. Control Center):
     /// keep live sockets and tunnels intact, probe each connected socket with a fast replacement timeout so a silently
     /// dead link recovers quickly, and ensure any dropped link reconnects. Returns `true` when every non-demo link is
     /// still connected and healthy (so the caller can skip a redundant full REST refresh).
     @discardableResult
     func resumeLinksQuick() -> Bool {
+        if areLinksSuspended {
+            resumeLinks()
+            return false
+        }
         backgroundWakeLeases.removeAll()
         routesInForeground = true
         var allHealthy = true
@@ -581,8 +591,10 @@ extension AppModel {
     /// In the background: every socket closes (the hubs wake the phone with a silent push when they need it).
     func suspendLinks() {
         routesInForeground = false
-        linksSuspendedAt = .now
-        linksSuspendedPathGeneration = connection.pathGeneration
+        if linksSuspendedAt == nil {
+            linksSuspendedAt = .now
+            linksSuspendedPathGeneration = connection.pathGeneration
+        }
         addressBoard.wentToBackground(at: .now) // probes still running are cut short (#11390)
         for link in links {
             link.stopHealthRelay(notifyHub: true, forgetConsent: false)
@@ -752,6 +764,7 @@ extension AppModel {
         let link = link(group)
         let transport = connection.routeTransport
         let path = connection.pathGeneration
+        await link?.routePreferences.warmPersistedHints()
         let ordered = link?.routePreferences.order(candidates, on: transport) ?? candidates
         let deferred = HubRoute.usesManualOrder(candidates) ? [] : ordered.filter {
             link?.routePreferences.isDeferred($0, on: transport) == true

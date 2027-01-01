@@ -81,17 +81,21 @@ struct LiveReconnectOptimizationTests {
         #expect(live.generation == initialGen + 1)
     }
 
-    @Test func persistedPreferredRouteLeadsColdStartOrderPerTransport() throws {
-        let suiteName = "LiveReconnectOptimizationTests.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+    @Test func persistedPreferredRouteLeadsColdStartOrderPerTransport() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
 
-        let store = HubRoute.PreferenceStore(defaults: defaults, key: "test.preferred")
+        let store = HubRoute.PreferenceStore(cacheName: "test-preferred", folder: folder)
+        await store.waitUntilLoaded()
         var warm = HubRoute.Preferences(group: "g1", store: store)
         warm.socketResult(second, outcome: .answers, on: .cellular)
+        await CacheWrites.drain()
 
-        // Simulate cold start with a brand-new Preferences instance backed by the same store.
-        let cold = HubRoute.Preferences(group: "g1", store: store)
+        // Simulate cold start with a brand-new PreferenceStore reading from the same StateCache folder off-main.
+        let coldStore = HubRoute.PreferenceStore(cacheName: "test-preferred", folder: folder)
+        let cold = HubRoute.Preferences(group: "g1", store: coldStore)
+        await cold.warmPersistedHints()
         #expect(cold.order([first, second], on: .cellular) == [second, first])
         #expect(cold.order([first, second], on: .wifi) == [first, second])
 
@@ -100,14 +104,20 @@ struct LiveReconnectOptimizationTests {
         manualFirst.manualOrder = true
         #expect(cold.order([manualFirst, second], on: .cellular) == [manualFirst, second])
 
-        // Failure clears the persisted preference so subsequent launches do not retry a broken route first.
+        // Failure clears the persisted preference even before any runtime RTT sample exists for that transport.
         var afterFailure = cold
         afterFailure.socketResult(second, outcome: .unreachable, on: .cellular)
-        let reloaded = HubRoute.Preferences(group: "g1", store: store)
+        #expect(afterFailure.order([first, second], on: .cellular) == [first, second])
+        await CacheWrites.drain()
+
+        let reloadedStore = HubRoute.PreferenceStore(cacheName: "test-preferred", folder: folder)
+        let reloaded = HubRoute.Preferences(group: "g1", store: reloadedStore)
+        await reloaded.warmPersistedHints()
         #expect(reloaded.order([first, second], on: .cellular) == [first, second])
     }
 
     @Test func backgroundSuspendGraceKeepsLinksAliveOnQuickReturnAndSuspendsOnExpiry() async throws {
+        var events: [String] = []
         var suspends = 0
         var ended: [UIBackgroundTaskIdentifier] = []
         var expireHandler: (@MainActor () -> Void)?
@@ -120,26 +130,42 @@ struct LiveReconnectOptimizationTests {
                 nextID += 1
                 return UIBackgroundTaskIdentifier(rawValue: nextID)
             },
-            endTask: { ended.append($0) }
+            endTask: {
+                ended.append($0)
+                events.append("end:\($0.rawValue)")
+            }
         )
 
         // Quick return within grace: never suspends, becameActive() reports false.
-        controller.enteredBackground { suspends += 1 }
+        controller.enteredBackground {
+            suspends += 1
+            events.append("suspend:\(suspends)")
+        }
         try await Task.sleep(for: .milliseconds(50))
         #expect(!controller.becameActive())
         #expect(suspends == 0)
         #expect(ended.count == 1)
 
-        // Staying past grace: suspends once and becameActive() reports true.
-        controller.enteredBackground { suspends += 1 }
+        // Staying past grace: suspends once before ending the background task, and becameActive() reports true.
+        events.removeAll()
+        controller.enteredBackground {
+            suspends += 1
+            events.append("suspend:\(suspends)")
+        }
         try await waitUntil { suspends == 1 }
+        #expect(events == ["suspend:1", "end:12"])
         #expect(controller.becameActive())
         #expect(ended.count == 2)
 
-        // OS expiration fires before grace timer: suspends immediately once.
-        controller.enteredBackground { suspends += 1 }
+        // OS expiration fires before grace timer: suspends synchronously before ending the background task.
+        events.removeAll()
+        controller.enteredBackground {
+            suspends += 1
+            events.append("suspend:\(suspends)")
+        }
         expireHandler?()
         #expect(suspends == 2)
+        #expect(events == ["suspend:2", "end:13"])
         #expect(controller.becameActive())
         #expect(ended.count == 3)
 
@@ -152,6 +178,106 @@ struct LiveReconnectOptimizationTests {
         immediate.enteredBackground { suspends += 1 }
         #expect(suspends == 3)
         #expect(immediate.becameActive())
+    }
+
+    @Test func backgroundWakeLeaseSuspensionTriggersFullResumeAndClearsBookkeeping() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-wake-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.wake.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "wake-hub",
+            config: ServerConfig(url: URL(string: "https://wake-hub.invalid")!, token: "t"),
+            group: "",
+            hubID: "wake-hub"
+        )
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry()) },
+            hubSelectionDefaults: defaults
+        )
+        model.saveRegistryForTests = { _ in }
+        model.linkHooksForTests = (transport: { _ in Data() }, socket: { SyncSocket() })
+        model.registry = HubRegistry(hubs: [hub])
+        model.hubGroup = ""
+        model.buildLinks()
+        let link = try #require(model.hub)
+
+        let controller = BackgroundSuspendController(
+            grace: .seconds(10),
+            beginTask: { _ in UIBackgroundTaskIdentifier(rawValue: 99) },
+            endTask: { _ in }
+        )
+        // Enter background (grace timer pending, controller has not suspended yet).
+        controller.enteredBackground { [model] in model.suspendLinks() }
+        #expect(!controller.didSuspendLinks)
+
+        // A background wake lease finishes while still in background and suspends links directly.
+        let wakeLease = model.beginBackgroundWake(group: "")
+        model.endBackgroundWake(wakeLease, isBackground: { true })
+        #expect(model.areLinksSuspended)
+        #expect(model.linksSuspendedAt != nil)
+        #expect(link.live.suspended)
+
+        // Returning to foreground before grace expiry still detects link suspension via `areLinksSuspended`
+        // (and even a direct `resumeLinksQuick()` delegates to `resumeLinks()` and requests a refresh).
+        let wasSuspended = controller.becameActive() || model.areLinksSuspended
+        #expect(wasSuspended)
+        #expect(!model.resumeLinksQuick())
+        #expect(model.linksSuspendedAt == nil)
+        #expect(!model.areLinksSuspended)
+        #expect(!link.live.suspended)
+    }
+
+    @Test func refreshTranslationSwitchesReconcilesDisabledToEnabledWithoutFullRefresh() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-tr-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.tr.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let group = "tr-reconcile-\(UUID().uuidString)"
+        defer {
+            TranslationSwitch.shared.note(group, off: false)
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "tr-hub",
+            config: ServerConfig(url: URL(string: "https://tr-hub.invalid")!, token: "t"),
+            group: group,
+            hubID: "tr-hub"
+        )
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry()) },
+            hubSelectionDefaults: defaults
+        )
+        model.saveRegistryForTests = { _ in }
+        model.linkHooksForTests = (
+            transport: { req in
+                if req.path == "/api/v1/model-config/purposes/translate" {
+                    return Data(#"{"purpose":{"id":"translate","name":"Translate","group":"core","kind":"api","override":{},"effective":{},"revision":1,"disabled":false},"providers":[]}"#.utf8)
+                }
+                return Data()
+            },
+            socket: { SyncSocket() }
+        )
+        model.registry = HubRegistry(hubs: [hub])
+        model.hubGroup = group
+        model.buildLinks()
+
+        // Previously disabled on this device; owner re-enabled translation on another device during a brief switch.
+        TranslationSwitch.shared.note(group, off: true)
+        #expect(TranslationSwitch.shared.isOff(group))
+
+        model.refreshTranslationSwitches()
+        try await waitUntil { !TranslationSwitch.shared.isOff(group) }
+        #expect(!TranslationSwitch.shared.isOff(group))
     }
 
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
