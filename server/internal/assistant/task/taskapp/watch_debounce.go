@@ -67,36 +67,49 @@ func externalWatchEligible(cand w.ExternalInboxWork, tier string) bool {
 	return tier == tierAction || tier == ImmediateAction || cand.EntityState.IsTerminal() || hasPendingWatches(cand.Plan, tier)
 }
 
-// WatchDebounceScope extracts the durable query scope (provider, channel, container) for ev.
+// WatchDebounceScope extracts the effective durable query scope for ev, matching WatchDebounceScopeKey
+// even when ev.Ref.Container is cleared (for example message-ID mail events).
 func WatchDebounceScope(ev w.ExternalInboxEvent) w.ExternalDebounceScope {
-	return w.ExternalDebounceScope{
+	scope := w.ExternalDebounceScope{
 		Provider:      ev.Ref.Provider,
 		Channel:       ev.Ref.Channel,
 		ContainerKind: ev.Ref.Container.Kind,
 		ContainerID:   ev.Ref.Container.ID,
 	}
+	if scope.ContainerID == "" {
+		if chats := ev.Tags["chat"]; len(chats) > 0 && strings.TrimSpace(chats[0]) != "" {
+			scope.ChatTag = strings.TrimSpace(chats[0])
+		} else if ev.InboxID != "" {
+			scope.InboxID = ev.InboxID
+		} else {
+			scope.EventKey = ev.Key
+		}
+	}
+	return scope
 }
 
-// WatchDebounceScopeKey isolates trailing debounce by (watch, provider/channel, container/chat).
+// WatchDebounceScopeKey isolates trailing debounce by (watch, provider/channel, effective container/chat/inbox).
 func WatchDebounceScopeKey(watchID w.ExternalWatchID, ev w.ExternalInboxEvent) string {
-	containerKind := string(ev.Ref.Container.Kind)
-	containerID := string(ev.Ref.Container.ID)
+	scope := WatchDebounceScope(ev)
+	containerKind := string(scope.ContainerKind)
+	containerID := string(scope.ContainerID)
 	if containerID == "" {
-		if chats := ev.Tags["chat"]; len(chats) > 0 && strings.TrimSpace(chats[0]) != "" {
+		switch {
+		case scope.ChatTag != "":
 			containerKind = "chat"
-			containerID = strings.TrimSpace(chats[0])
-		} else if ev.InboxID != "" {
+			containerID = scope.ChatTag
+		case scope.InboxID != "":
 			containerKind = "inbox"
-			containerID = string(ev.InboxID)
-		} else {
+			containerID = string(scope.InboxID)
+		default:
 			containerKind = "event"
-			containerID = ev.Key
+			containerID = scope.EventKey
 		}
 	}
 	return strings.Join([]string{
 		string(watchID),
-		string(ev.Ref.Provider),
-		string(ev.Ref.Channel),
+		string(scope.Provider),
+		string(scope.Channel),
 		containerKind,
 		containerID,
 	}, "\x00")

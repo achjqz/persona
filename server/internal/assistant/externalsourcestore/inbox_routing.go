@@ -283,10 +283,14 @@ func (s *Store) PendingExternalInboxEventsForScope(
 			  AND COALESCE(external_ref->>'channel', '') = $2
 			  AND COALESCE(external_ref->'container'->>'kind', '') = $3
 			  AND COALESCE(external_ref->'container'->>'id', '') = $4
-			  AND ($5::text = '' OR (received_at, id) > ($6::timestamptz, $5::text))
+			  AND ($5::text = '' OR btrim(COALESCE(input->'tags'->'chat'->>0, '')) = $5::text)
+			  AND ($6::text = '' OR (btrim(COALESCE(input->'tags'->'chat'->>0, '')) = '' AND COALESCE(input->>'inbox_id', '') = $6::text))
+			  AND ($7::text = '' OR (btrim(COALESCE(input->'tags'->'chat'->>0, '')) = '' AND COALESCE(input->>'inbox_id', '') = '' AND id = $7::text))
+			  AND ($8::text = '' OR (received_at, id) > ($9::timestamptz, $8::text))
 			ORDER BY received_at ASC, id ASC
-			LIMIT $7`,
+			LIMIT $10`,
 			string(scope.Provider), string(scope.Channel), string(scope.ContainerKind), string(scope.ContainerID),
+			scope.ChatTag, string(scope.InboxID), scope.EventKey,
 			afterID, afterReceivedAt.UTC(), limit+1)
 		if err != nil {
 			return err

@@ -745,3 +745,52 @@ func TestDispatchTrailingDebounceSkipsIneligibleNonWatchOnlyCandidates(t *testin
 		t.Fatalf("untriaged non-WatchOnly event leaked into debounced batch: %+v", host.delivered)
 	}
 }
+
+func TestDispatchTrailingDebounceUsesEffectiveInboxScopeWhenContainerCleared(t *testing.T) {
+	origPage, origMax := debounceScopePageSize, debounceScopeMaxPages
+	debounceScopePageSize, debounceScopeMaxPages = 2, 1
+	defer func() { debounceScopePageSize, debounceScopeMaxPages = origPage, origMax }()
+
+	providerRef := w.ExternalRef{Provider: "mail", Channel: "acct1"}
+	watch := w.ExternalWatch{
+		ID:     "w_mail_debounce",
+		Status: w.ExternalWatchActive,
+		ExternalWatchInput: w.ExternalWatchInput{
+			ExternalRef:     providerRef,
+			OnMatch:         w.ExternalWatchActionNotify,
+			DebounceSeconds: 60,
+		},
+	}
+	store := newDebounceTestStore()
+	host := &debounceTestHost{store: store, watches: []w.ExternalWatch{watch}, settled: map[string]bool{}}
+	t0 := time.Date(2027, 1, 1, 19, 0, 0, 0, time.UTC)
+	var pace triagepace.Book
+
+	// Message-ID mail events have Ref.Container cleared; other threads in the same account must not consume
+	// the bounded page budget of mail_thread_target.
+	for i := 1; i <= 5; i++ {
+		ev := w.ExternalInboxEvent{
+			Key:       fmt.Sprintf("other_mail_%d", i),
+			InboxID:   w.ExternalInboxItemID(fmt.Sprintf("mail_thread_other_%d", i)),
+			Ref:       providerRef,
+			Path:      []w.ExternalRef{providerRef},
+			Kind:      "email",
+			Senders:   []string{"other@example.com"},
+			Body:      "unrelated mail",
+			WatchOnly: true,
+		}
+		store.rows[ev.Key] = &debounceRow{
+			work:    w.ExternalInboxWork{ExternalInboxEvent: ev, ReceivedAt: t0},
+			readyAt: t0.Add(300 * time.Second),
+		}
+	}
+	store.add(w.ExternalInboxEvent{Key: "target_1", InboxID: "mail_thread_target", Ref: providerRef, Path: []w.ExternalRef{providerRef}, Kind: "email", Senders: []string{"alice@example.com"}, Body: "mail 1", WatchOnly: true}, t0)
+	store.add(w.ExternalInboxEvent{Key: "target_2", InboxID: "mail_thread_target", Ref: providerRef, Path: []w.ExternalRef{providerRef}, Kind: "email", Senders: []string{"bob@example.com"}, Body: "mail 2", WatchOnly: true}, t0.Add(20*time.Second))
+
+	if err := DispatchExternalInbox(t.Context(), host, store, &pace, nil, t0.Add(80*time.Second)); err != nil {
+		t.Fatalf("effective inbox scope should not hit global page cap: %v", err)
+	}
+	if len(host.delivered) != 1 || !slices.Equal(host.delivered[0].keys, []string{"target_1", "target_2"}) {
+		t.Fatalf("unexpected mail thread delivery: %+v", host.delivered)
+	}
+}

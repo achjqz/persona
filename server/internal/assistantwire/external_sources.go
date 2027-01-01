@@ -57,12 +57,17 @@ type ExternalRefNode struct {
 	ID   ExternalRefID   `json:"id"`
 }
 
-// ExternalDebounceScope identifies the source/account/container slice scanned for trailing debounce.
+// ExternalDebounceScope identifies the effective source/account/container slice scanned for trailing debounce.
+// When ContainerID is empty (for example message-ID mail events whose container was cleared), ChatTag, InboxID,
+// or EventKey narrows the durable scan to the same effective scope as WatchDebounceScopeKey.
 type ExternalDebounceScope struct {
-	Provider      ExternalProvider  `json:"provider"`
-	Channel       ExternalChannelID `json:"channel,omitempty"`
-	ContainerKind ExternalRefKind   `json:"container_kind,omitempty"`
-	ContainerID   ExternalRefID     `json:"container_id,omitempty"`
+	Provider      ExternalProvider    `json:"provider"`
+	Channel       ExternalChannelID   `json:"channel,omitempty"`
+	ContainerKind ExternalRefKind     `json:"container_kind,omitempty"`
+	ContainerID   ExternalRefID       `json:"container_id,omitempty"`
+	ChatTag       string              `json:"chat_tag,omitempty"`
+	InboxID       ExternalInboxItemID `json:"inbox_id,omitempty"`
+	EventKey      string              `json:"event_key,omitempty"`
 }
 
 // UnmarshalJSON distinguishes omitted nodes from explicit empty nodes so a malformed item cannot select a parent.
