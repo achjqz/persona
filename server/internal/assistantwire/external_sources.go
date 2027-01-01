@@ -340,17 +340,17 @@ type ExternalEventKind string
 
 // ExternalInboxEvent is the durable routing input for one observed source event.
 type ExternalInboxEvent struct {
-	Key          string              `json:"key"`
-	Ref          ExternalRef         `json:"ref"`
-	EventID      ExternalEventID     `json:"event_id"`
-	Path         []ExternalRef       `json:"path"`
-	InboxID      ExternalInboxItemID `json:"inbox_id"`
-	Cursor       string              `json:"cursor"`
-	Title        string              `json:"title"`
-	Summary      string              `json:"summary"`
-	Kind         ExternalEventKind   `json:"kind,omitempty"`
-	Senders      []string            `json:"senders,omitempty"`
-	Mentions     []string            `json:"mentions,omitempty"`
+	Key      string              `json:"key"`
+	Ref      ExternalRef         `json:"ref"`
+	EventID  ExternalEventID     `json:"event_id"`
+	Path     []ExternalRef       `json:"path"`
+	InboxID  ExternalInboxItemID `json:"inbox_id"`
+	Cursor   string              `json:"cursor"`
+	Title    string              `json:"title"`
+	Summary  string              `json:"summary"`
+	Kind     ExternalEventKind   `json:"kind,omitempty"`
+	Senders  []string            `json:"senders,omitempty"`
+	Mentions []string            `json:"mentions,omitempty"`
 	// Tags holds trusted structured key->values metadata supplied by the source connector (never parsed from body text).
 	Tags         map[string][]string `json:"tags,omitempty"`
 	URL          string              `json:"url,omitempty"`
