@@ -201,6 +201,7 @@ final class HubLink: Identifiable {
         self.fallback = config
         self.pins = pins
         self.agentsDisplay = agentsDisplay ?? AgentsDisplayStore(deps: .init(api: { nil }))
+        self.routePreferences = config.isDemo ? HubRoute.Preferences() : HubRoute.Preferences(group: group, store: .shared)
         live.usesSessionList = true
         #if os(iOS)
         live.usesExtensionUIStream = true
@@ -526,6 +527,29 @@ extension AppModel {
         var client = link(group)?.api.showing(assistantPick(in: group))
         client?.bots = botBlocks
         return client
+    }
+
+    /// Back in the app before background suspension closed the sockets (or from `.inactive`, e.g. Control Center):
+    /// keep live sockets and tunnels intact, probe each connected socket with a fast replacement timeout so a silently
+    /// dead link recovers quickly, and ensure any dropped link reconnects. Returns `true` when every non-demo link is
+    /// still connected and healthy (so the caller can skip a redundant full REST refresh).
+    @discardableResult
+    func resumeLinksQuick() -> Bool {
+        backgroundWakeLeases.removeAll()
+        routesInForeground = true
+        var allHealthy = true
+        for link in links {
+            link.live.suspended = false
+            if link.live.state == .connected {
+                link.live.probe(replaceAfter: LiveConnection.probeReplaceAfter)
+                if !link.isDemo, link.live.stalled { allHealthy = false }
+            } else {
+                if !link.isDemo { allHealthy = false }
+                link.live.ensureConnected()
+            }
+            watchRoutes(link)
+        }
+        return allHealthy
     }
 
     /// Back in the app: every group's socket opens again.
