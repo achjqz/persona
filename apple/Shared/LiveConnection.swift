@@ -1574,6 +1574,25 @@ final class LiveConnection {
         task.send(.string(s)) { _ in }
     }
 
+    /// Sends a JSON message and awaits `URLSessionWebSocketTask.send` completion so callers that may tear down the
+    /// socket right afterwards (such as a phone tool completing after background grace expiry) do not cancel the frame
+    /// before it leaves the process.
+    @discardableResult
+    func sendAndFlush(_ object: [String: Any]) async -> Bool {
+        if let local {
+            local.receive(object)
+            return true
+        }
+        guard let task, state == .connected,
+              let data = try? JSONSerialization.data(withJSONObject: object),
+              let s = String(data: data, encoding: .utf8) else { return false }
+        return await withCheckedContinuation { continuation in
+            task.send(.string(s)) { error in
+                continuation.resume(returning: error == nil)
+            }
+        }
+    }
+
     func sendDeviceRelayData(_ data: Data) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         send(object)

@@ -540,6 +540,7 @@ extension AppModel {
     /// the next conversation open re-reads todos and extension declarations drop stale TTL entries.
     private func recordForegroundReturn() {
         backgroundWakeLeases.removeAll()
+        backgroundGraceExpired = false
         routesInForeground = true
         TodoStore.shared.cameToFront() // the first conversation opening reads the task list (#41256)
         ExtensionDeclarations.changed() // what the extensions declare is read again (#41159)
@@ -597,12 +598,61 @@ extension AppModel {
     /// Whether at least one background wake lease (`persona_wake`, HealthKit workout wake) currently owns the links.
     var hasActiveBackgroundWake: Bool { !backgroundWakeLeases.isEmpty }
 
+    /// Whether a background wake lease or an in-flight `phone_*` tool call with an active background assertion
+    /// currently needs the live WebSocket to remain connected across background grace expiry.
+    var hasActiveBackgroundWork: Bool { !backgroundWakeLeases.isEmpty || !inFlightPhoneTools.isEmpty }
+
     /// Suspends links when the background grace window expires (or iOS expires its background task), unless a
-    /// background wake lease is currently active — in which case suspension is deferred to the final
-    /// `endBackgroundWake` so in-flight wake work is never cut off mid-flight.
+    /// background wake lease or in-flight phone tool is currently active — in which case suspension is deferred to
+    /// the final `endBackgroundWake` or `endPhoneToolWork` so in-flight work is never cut off mid-flight.
     func suspendLinksForGraceExpiry() {
-        guard backgroundWakeLeases.isEmpty, !areLinksSuspended else { return }
+        guard !hasActiveBackgroundWork, !areLinksSuspended else { return }
         suspendLinks()
+    }
+
+    /// Acquires a UIKit background task assertion for an in-flight `phone_*` tool call so the background grace
+    /// window keeps its socket open until `tool_result` flushes. When UIKit refuses a grant (`.invalid`), the call is
+    /// not tracked as an active background assertion so grace expiry still suspends cleanly before iOS freezes the app.
+    @discardableResult
+    func beginPhoneToolWork() -> UUID {
+        let id = UUID()
+        hubPairing.phoneToolExpiredDuringBegin = nil
+        let taskID = beginPhoneToolBackgroundTask { [weak self] in
+            self?.expirePhoneToolWork(id)
+        }
+        guard taskID != .invalid else { return id }
+        if hubPairing.phoneToolExpiredDuringBegin == id {
+            hubPairing.phoneToolExpiredDuringBegin = nil
+            endPhoneToolBackgroundTask(taskID)
+            return id
+        }
+        inFlightPhoneTools[id] = taskID
+        return id
+    }
+
+    /// Releases an in-flight phone tool's background assertion; if the background grace window already ended and no
+    /// other background wake or tool work remains while the app is still in the background, disconnects links
+    /// synchronously before ending the background task assertion.
+    func endPhoneToolWork(_ id: UUID) {
+        guard let taskID = inFlightPhoneTools.removeValue(forKey: id) else { return }
+        if backgroundGraceExpired, !hasActiveBackgroundWork, isApplicationInBackground() {
+            suspendLinks()
+        }
+        endPhoneToolBackgroundTask(taskID)
+    }
+
+    private func expirePhoneToolWork(_ id: UUID) {
+        guard let taskID = inFlightPhoneTools.removeValue(forKey: id) else {
+            hubPairing.phoneToolExpiredDuringBegin = id
+            if backgroundGraceExpired, !hasActiveBackgroundWork, isApplicationInBackground() {
+                suspendLinks()
+            }
+            return
+        }
+        if backgroundGraceExpired, !hasActiveBackgroundWork, isApplicationInBackground() {
+            suspendLinks()
+        }
+        endPhoneToolBackgroundTask(taskID)
     }
 
     /// In the background: every socket closes (the hubs wake the phone with a silent push when they need it).
@@ -653,7 +703,7 @@ extension AppModel {
         }
     ) {
         guard backgroundWakeLeases.remove(lease) != nil else { return }
-        if backgroundWakeLeases.isEmpty, isBackground() {
+        if !hasActiveBackgroundWork, isBackground() {
             suspendLinks()
         }
     }

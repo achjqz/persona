@@ -84,6 +84,14 @@ final class HubPairingCoordinator {
     /// Active background wake leases (silent push, HealthKit workout wake); suspending links while
     /// another lease is held would cut short an in-flight background tool call.
     @ObservationIgnored var backgroundWakeLeases: Set<UUID> = []
+    /// Active in-flight `phone_*` tool calls that hold a UIKit background task assertion so the background grace
+    /// window does not disconnect their live socket before `tool_result` flushes.
+    @ObservationIgnored var inFlightPhoneTools: [UUID: UIBackgroundTaskIdentifier] = [:]
+    /// Tracks a phone-tool assertion whose expiration handler fired synchronously inside `beginBackgroundTask`.
+    @ObservationIgnored var phoneToolExpiredDuringBegin: UUID?
+    /// True once the background grace window has ended (whether it suspended links or deferred to active background
+    /// work); cleared on foreground return or when a new background grace window starts.
+    @ObservationIgnored var backgroundGraceExpired = false
 
     /// Wired by `AppModel` to react to link list mutations (question read pairings & herdr tab-name groups).
     @ObservationIgnored var onLinksDidChange: ((_ oldValue: [HubLink], _ newValue: [HubLink]) -> Void)?

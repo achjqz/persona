@@ -306,6 +306,131 @@ struct LiveReconnectOptimizationTests {
         #expect(link.live.suspended)
     }
 
+    @Test func phoneToolCallDuringBackgroundGraceStaysAwakeThenSuspendsOnCompletionOrExpiry() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-tool-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.tool.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "tool-hub",
+            config: ServerConfig(url: URL(string: "https://tool-hub.invalid")!, token: "t"),
+            group: "",
+            hubID: "tool-hub"
+        )
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry()) },
+            hubSelectionDefaults: defaults
+        )
+        model.saveRegistryForTests = { _ in }
+        model.linkHooksForTests = (transport: { _ in Data() }, socket: { SyncSocket() })
+        model.registry = HubRegistry(hubs: [hub])
+        model.hubGroup = ""
+        model.buildLinks()
+        let link = try #require(model.hub)
+
+        var inBackground = true
+        var nextToolTaskID = 500
+        var toolExpireHandlers: [Int: @MainActor () -> Void] = [:]
+        var toolEvents: [String] = []
+        var denyNextToolTask = false
+        model.isApplicationInBackground = { inBackground }
+        model.beginPhoneToolBackgroundTask = { onExpire in
+            if denyNextToolTask {
+                denyNextToolTask = false
+                return .invalid
+            }
+            nextToolTaskID += 1
+            let raw = nextToolTaskID
+            toolExpireHandlers[raw] = onExpire
+            return UIBackgroundTaskIdentifier(rawValue: raw)
+        }
+        model.endPhoneToolBackgroundTask = { id in
+            toolEvents.append("endTool:\(id.rawValue)")
+        }
+
+        let sleepGate = ManualSleepGate()
+        var endedGraceIDs: [Int] = []
+        let controller = BackgroundSuspendController(
+            grace: .seconds(10),
+            beginTask: { _ in UIBackgroundTaskIdentifier(rawValue: 88) },
+            endTask: { endedGraceIDs.append($0.rawValue) },
+            sleep: { _ in try await sleepGate.wait() }
+        )
+
+        // 1. Enter background, then a phone tool arrives during the 10s grace window.
+        model.backgroundGraceExpired = false
+        controller.enteredBackground(
+            shouldSuspend: { [model] in !model.hasActiveBackgroundWork },
+            onGraceEnded: { [model] in model.backgroundGraceExpired = true },
+            suspend: { [model] in model.suspendLinksForGraceExpiry() }
+        )
+        for _ in 0..<4 { await Task.yield() }
+        let workID = model.beginPhoneToolWork()
+        #expect(model.hasActiveBackgroundWork)
+
+        // Grace expires while phone tool is running: socket stays open, grace grant ends, backgroundGraceExpired = true.
+        #expect(sleepGate.fireOne())
+        for _ in 0..<4 { await Task.yield() }
+        #expect(endedGraceIDs == [88])
+        #expect(model.backgroundGraceExpired)
+        #expect(!model.areLinksSuspended)
+        #expect(!link.live.suspended)
+
+        // Phone tool finishes in background: links suspend cleanly and background assertion ends.
+        model.endPhoneToolWork(workID)
+        #expect(model.areLinksSuspended)
+        #expect(link.live.suspended)
+        #expect(toolEvents == ["endTool:501"])
+
+        // 2. Return to foreground, re-enter background, and verify early OS expiry of a stalled phone tool
+        //    synchronously suspends links before ending the tool's background task.
+        inBackground = false
+        _ = controller.becameActive()
+        model.resumeLinks()
+        #expect(!model.backgroundGraceExpired)
+        inBackground = true
+        toolEvents.removeAll()
+        controller.enteredBackground(
+            shouldSuspend: { [model] in !model.hasActiveBackgroundWork },
+            onGraceEnded: { [model] in model.backgroundGraceExpired = true },
+            suspend: { [model] in model.suspendLinksForGraceExpiry() }
+        )
+        for _ in 0..<4 { await Task.yield() }
+        _ = model.beginPhoneToolWork()
+        #expect(sleepGate.fireOne())
+        for _ in 0..<4 { await Task.yield() }
+        #expect(!model.areLinksSuspended)
+        toolExpireHandlers[502]?()
+        #expect(model.areLinksSuspended)
+        #expect(link.live.suspended)
+        #expect(toolEvents == ["endTool:502"])
+
+        // 3. Denied (.invalid) phone-tool assertion does NOT block grace expiry from disconnecting.
+        inBackground = false
+        _ = controller.becameActive()
+        model.resumeLinks()
+        inBackground = true
+        denyNextToolTask = true
+        controller.enteredBackground(
+            shouldSuspend: { [model] in !model.hasActiveBackgroundWork },
+            onGraceEnded: { [model] in model.backgroundGraceExpired = true },
+            suspend: { [model] in model.suspendLinksForGraceExpiry() }
+        )
+        for _ in 0..<4 { await Task.yield() }
+        _ = model.beginPhoneToolWork()
+        #expect(!model.hasActiveBackgroundWork)
+        #expect(sleepGate.fireOne())
+        for _ in 0..<4 { await Task.yield() }
+        #expect(model.areLinksSuspended)
+        #expect(link.live.suspended)
+    }
+
     @Test func refreshForegroundSettingsReconcilesTranslationAndAgentsDisplayWithoutFullRefresh() async throws {
         let stateFolder = FileManager.default.temporaryDirectory
             .appending(path: "LiveReconnectOptimizationTests-fg-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -390,6 +515,9 @@ struct LiveReconnectOptimizationTests {
         #expect(probes.taskDenied > 0, "must exercise denied background task (.invalid)")
         #expect(probes.wakeLeaseSuspendedDuringGrace > 0, "must exercise wake-lease suspension during pending grace")
         #expect(probes.graceDeferredByActiveWakeLease > 0, "must exercise grace/expiry deferral while wake lease is active")
+        #expect(probes.phoneToolKeptAwakePastGrace > 0, "must exercise in-flight phone tool kept awake past grace expiry")
+        #expect(probes.phoneToolSuspendedAfterDeferredGrace > 0, "must exercise phone tool completion suspending after deferred grace")
+        #expect(probes.phoneToolExpiredAfterDeferredGrace > 0, "must exercise synchronous phone-tool OS expiry after deferred grace")
         #expect(probes.fullResumeAfterSuspend > 0, "must exercise full resume after suspension")
     }
 
@@ -463,6 +591,7 @@ struct LiveReconnectOptimizationTests {
         case ignoreWakeLeaseSuspensionOnReturn
         case skipForegroundCacheInvalidationOnQuickReturn
         case suspendDespiteActiveWakeLease
+        case suspendDespiteInFlightPhoneTool
     }
 
     private struct BackgroundGraceProbes {
@@ -474,6 +603,9 @@ struct LiveReconnectOptimizationTests {
         var taskDenied = 0
         var wakeLeaseSuspendedDuringGrace = 0
         var graceDeferredByActiveWakeLease = 0
+        var phoneToolKeptAwakePastGrace = 0
+        var phoneToolSuspendedAfterDeferredGrace = 0
+        var phoneToolExpiredAfterDeferredGrace = 0
         var fullResumeAfterSuspend = 0
     }
 
@@ -529,15 +661,46 @@ struct LiveReconnectOptimizationTests {
         model.buildLinks()
         let link = try #require(model.hub)
 
-        // Deterministic manual sleep gate & OS background task simulator.
+        // Deterministic manual sleep gate & OS background task simulator (grace + phone-tool assertions).
         var nextTaskID = 100
         var activeGrants: Set<Int> = []
+        var activeToolGrants: Set<Int> = []
         var endedGrants: Set<Int> = []
         var pendingExpire: (@MainActor () -> Void)?
+        var toolExpireHandlers: [Int: @MainActor () -> Void] = [:]
         let sleepGate = ManualSleepGate()
         var denyNextTask = false
+        var denyNextToolTask = false
         var reentrantExpireNextTask = false
         var eventLog: [String] = []
+        var inBackground = false
+
+        model.isApplicationInBackground = { inBackground }
+        model.beginPhoneToolBackgroundTask = { onExpire in
+            if denyNextToolTask {
+                denyNextToolTask = false
+                return .invalid
+            }
+            nextTaskID += 1
+            let raw = nextTaskID
+            activeToolGrants.insert(raw)
+            toolExpireHandlers[raw] = onExpire
+            return UIBackgroundTaskIdentifier(rawValue: raw)
+        }
+        model.endPhoneToolBackgroundTask = { id in
+            let raw = id.rawValue
+            if id == .invalid {
+                violations.append("ended .invalid phone-tool task")
+            } else if endedGrants.contains(raw) {
+                violations.append("double-ended phone-tool task \(raw)")
+            } else if !activeToolGrants.contains(raw) {
+                violations.append("ended unknown phone-tool task \(raw)")
+            }
+            activeToolGrants.remove(raw)
+            toolExpireHandlers.removeValue(forKey: raw)
+            endedGrants.insert(raw)
+            eventLog.append("endTool:\(raw)")
+        }
 
         let controller = BackgroundSuspendController(
             grace: .seconds(10),
@@ -580,11 +743,11 @@ struct LiveReconnectOptimizationTests {
         }
 
         // Independent reference oracle state.
-        var inBackground = false
         var oracleWakeLeases: [UUID] = []
+        var oraclePhoneTools: [(id: UUID, taskRaw: Int)] = []
         var oracleLinksSuspended = false
 
-        for step in 0..<40 {
+        for step in 0..<48 {
             if !inBackground {
                 // Transition to background under one of three OS grant modes: normal, denied, or re-entrant expire.
                 let mode = rng.pick(6)
@@ -592,15 +755,26 @@ struct LiveReconnectOptimizationTests {
                 reentrantExpireNextTask = (mode == 1)
                 eventLog.removeAll()
                 inBackground = true
+                model.backgroundGraceExpired = false
+                let hadWorkAtEntry = !oracleWakeLeases.isEmpty || !oraclePhoneTools.isEmpty
                 controller.enteredBackground(
                     shouldSuspend: { [model] in
-                        mutant == .suspendDespiteActiveWakeLease ? true : !model.hasActiveBackgroundWake
+                        switch mutant {
+                        case .suspendDespiteActiveWakeLease:
+                            return true
+                        case .suspendDespiteInFlightPhoneTool:
+                            return !model.hasActiveBackgroundWake
+                        default:
+                            return !model.hasActiveBackgroundWork
+                        }
                     },
+                    onGraceEnded: { [model] in model.backgroundGraceExpired = true },
                     suspend: { [model] in
                         eventLog.append("suspend")
-                        if mutant == .suspendDespiteActiveWakeLease {
+                        switch mutant {
+                        case .suspendDespiteActiveWakeLease, .suspendDespiteInFlightPhoneTool:
                             model.suspendLinks()
-                        } else {
+                        default:
                             model.suspendLinksForGraceExpiry()
                         }
                         oracleLinksSuspended = true
@@ -610,7 +784,7 @@ struct LiveReconnectOptimizationTests {
 
                 if mode == 0 {
                     probes.taskDenied += 1
-                    if !oracleLinksSuspended || !model.areLinksSuspended {
+                    if !hadWorkAtEntry && (!oracleLinksSuspended || !model.areLinksSuspended) {
                         violations.append("step \(step): denied task did not suspend links synchronously")
                     }
                     if !activeGrants.isEmpty {
@@ -618,7 +792,7 @@ struct LiveReconnectOptimizationTests {
                     }
                 } else if mode == 1 {
                     probes.reentrantExpire += 1
-                    if !oracleLinksSuspended || !model.areLinksSuspended {
+                    if !hadWorkAtEntry && (!oracleLinksSuspended || !model.areLinksSuspended) {
                         violations.append("step \(step): re-entrant expire did not suspend links synchronously")
                     }
                     if !activeGrants.isEmpty {
@@ -633,35 +807,76 @@ struct LiveReconnectOptimizationTests {
                 continue
             }
 
-            // While in background: choose among wake-lease events, grace expiry, early OS expiry, or foreground return.
-            let action = rng.pick(6)
+            // While in background: choose among wake-lease, phone-tool, grace expiry, early OS expiry, or foreground return.
+            let action = rng.pick(9)
             switch action {
             case 0:
                 // Acquire a background wake lease (silent push / workout wake).
                 let lease = model.beginBackgroundWake(group: "")
                 oracleWakeLeases.append(lease)
             case 1:
-                // End a wake lease while still in background (can suspend links before grace timer fires).
+                // End a wake lease while still in background.
                 if !oracleWakeLeases.isEmpty {
                     let lease = oracleWakeLeases.removeFirst()
                     let hadPendingGrace = !controller.didSuspendLinks && !activeGrants.isEmpty
                     model.endBackgroundWake(lease, isBackground: { true })
-                    if oracleWakeLeases.isEmpty {
+                    if oracleWakeLeases.isEmpty && oraclePhoneTools.isEmpty {
                         oracleLinksSuspended = true
                         if hadPendingGrace { probes.wakeLeaseSuspendedDuringGrace += 1 }
                     }
                 }
             case 2:
+                // Start an in-flight phone tool call (occasionally with a denied .invalid assertion).
+                let deny = rng.pick(5) == 0
+                denyNextToolTask = deny
+                let prevID = nextTaskID
+                let workID = model.beginPhoneToolWork()
+                if !deny {
+                    oraclePhoneTools.append((workID, prevID + 1))
+                }
+            case 3:
+                // Complete an in-flight phone tool call in background.
+                if !oraclePhoneTools.isEmpty {
+                    let item = oraclePhoneTools.removeFirst()
+                    let graceAlreadyEnded = model.backgroundGraceExpired
+                    let lastWork = oracleWakeLeases.isEmpty && oraclePhoneTools.isEmpty
+                    model.endPhoneToolWork(item.id)
+                    if graceAlreadyEnded && lastWork {
+                        oracleLinksSuspended = true
+                        probes.phoneToolSuspendedAfterDeferredGrace += 1
+                        if !model.areLinksSuspended {
+                            violations.append("step \(step): completing last phone tool after deferred grace did not suspend links")
+                        }
+                    }
+                }
+            case 4:
+                // OS expires an in-flight phone-tool background task synchronously.
+                if !oraclePhoneTools.isEmpty {
+                    let item = oraclePhoneTools.removeFirst()
+                    let graceAlreadyEnded = model.backgroundGraceExpired
+                    let lastWork = oracleWakeLeases.isEmpty && oraclePhoneTools.isEmpty
+                    toolExpireHandlers[item.taskRaw]?()
+                    if graceAlreadyEnded && lastWork {
+                        oracleLinksSuspended = true
+                        probes.phoneToolExpiredAfterDeferredGrace += 1
+                        if !model.areLinksSuspended {
+                            violations.append("step \(step): expiring last phone tool after deferred grace did not suspend links")
+                        }
+                    }
+                }
+            case 5:
                 // Grace timer elapses.
                 let hadActiveWake = !oracleWakeLeases.isEmpty
+                let hadActiveTool = !oraclePhoneTools.isEmpty
                 eventLog.removeAll()
                 if sleepGate.fireOne() {
                     await pump()
                     probes.graceElapsed += 1
-                    if hadActiveWake {
-                        probes.graceDeferredByActiveWakeLease += 1
+                    if hadActiveWake || hadActiveTool {
+                        if hadActiveWake { probes.graceDeferredByActiveWakeLease += 1 }
+                        if hadActiveTool { probes.phoneToolKeptAwakePastGrace += 1 }
                         if link.live.suspended {
-                            violations.append("step \(step): grace expiry cut off active background wake lease")
+                            violations.append("step \(step): grace expiry cut off active background wake or phone tool")
                         }
                     } else if !model.areLinksSuspended || !oracleLinksSuspended {
                         violations.append("step \(step): grace elapsed without suspending links")
@@ -675,10 +890,11 @@ struct LiveReconnectOptimizationTests {
                         violations.append("step \(step): ended background task before suspend completed on grace expiry")
                     }
                 }
-            case 3:
-                // OS expires the background task synchronously before timer.
+            case 6:
+                // OS expires the background grace task synchronously before timer.
                 if let expire = pendingExpire, !activeGrants.isEmpty {
                     let hadActiveWake = !oracleWakeLeases.isEmpty
+                    let hadActiveTool = !oraclePhoneTools.isEmpty
                     pendingExpire = nil
                     eventLog.removeAll()
                     if mutant == .endTaskBeforeSuspendOnExpiry {
@@ -693,10 +909,11 @@ struct LiveReconnectOptimizationTests {
                     }
                     await pump()
                     probes.osEarlyExpire += 1
-                    if hadActiveWake {
-                        probes.graceDeferredByActiveWakeLease += 1
+                    if hadActiveWake || hadActiveTool {
+                        if hadActiveWake { probes.graceDeferredByActiveWakeLease += 1 }
+                        if hadActiveTool { probes.phoneToolKeptAwakePastGrace += 1 }
                         if link.live.suspended {
-                            violations.append("step \(step): OS expiry cut off active background wake lease")
+                            violations.append("step \(step): OS expiry cut off active background wake or phone tool")
                         }
                     } else if !model.areLinksSuspended && mutant != .endTaskBeforeSuspendOnExpiry {
                         violations.append("step \(step): OS expiry did not suspend links synchronously")
@@ -768,11 +985,18 @@ struct LiveReconnectOptimizationTests {
         }
 
         // Clean up any pending state at end of seed.
+        inBackground = false
+        for item in oraclePhoneTools {
+            model.endPhoneToolWork(item.id)
+        }
         _ = controller.becameActive()
         sleepGate.cancelAll()
         await pump()
         if !activeGrants.isEmpty {
             violations.append("final: leaked active background task grants \(activeGrants)")
+        }
+        if !activeToolGrants.isEmpty {
+            violations.append("final: leaked active phone-tool background task grants \(activeToolGrants)")
         }
         return violations
     }

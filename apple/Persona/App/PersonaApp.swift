@@ -216,10 +216,13 @@ struct PersonaApp: App {
                 #endif
                 // Hold a brief background task grace window before disconnecting sockets and tunnels so quick app
                 // switches (< 10 s) resume instantaneously. Once the grace expires — or immediately if iOS expires the
-                // background task — suspend links unless a background wake lease (`persona_wake` / HealthKit wake) is
-                // actively using them, in which case the final `endBackgroundWake` performs the disconnect.
+                // background task — suspend links unless a background wake lease (`persona_wake` / HealthKit wake) or
+                // an in-flight `phone_*` tool call is actively using them, in which case the final `endBackgroundWake`
+                // or `endPhoneToolWork` performs the disconnect.
+                model.backgroundGraceExpired = false
                 backgroundSuspend.enteredBackground(
-                    shouldSuspend: { [model] in !model.hasActiveBackgroundWake },
+                    shouldSuspend: { [model] in !model.hasActiveBackgroundWork },
+                    onGraceEnded: { [model] in model.backgroundGraceExpired = true },
                     suspend: { [model] in model.suspendLinksForGraceExpiry() }
                 )
                 // A refresh still running from the last return to the app stops before its next write to the App Group:
@@ -406,20 +409,21 @@ final class BackgroundSuspendController {
 
     func enteredBackground(
         shouldSuspend: @escaping @MainActor () -> Bool = { true },
+        onGraceEnded: @escaping @MainActor () -> Void = {},
         suspend: @escaping @MainActor () -> Void
     ) {
         cancelPending()
         guard !didSuspendLinks else { return }
         guard grace > .zero else {
-            suspendNow(shouldSuspend: shouldSuspend, suspend)
+            suspendNow(shouldSuspend: shouldSuspend, onGraceEnded: onGraceEnded, suspend)
             return
         }
         suspendAttemptedInCurrentGrace = false
         let taskID = beginTask { [weak self] in
-            self?.suspendNow(shouldSuspend: shouldSuspend, suspend)
+            self?.suspendNow(shouldSuspend: shouldSuspend, onGraceEnded: onGraceEnded, suspend)
         }
         guard taskID != .invalid else {
-            suspendNow(shouldSuspend: shouldSuspend, suspend)
+            suspendNow(shouldSuspend: shouldSuspend, onGraceEnded: onGraceEnded, suspend)
             return
         }
         guard !suspendAttemptedInCurrentGrace, !didSuspendLinks else {
@@ -435,7 +439,7 @@ final class BackgroundSuspendController {
             } catch {
                 return
             }
-            self?.suspendNow(shouldSuspend: shouldSuspend, suspend)
+            self?.suspendNow(shouldSuspend: shouldSuspend, onGraceEnded: onGraceEnded, suspend)
         }
     }
 
@@ -448,10 +452,15 @@ final class BackgroundSuspendController {
         return wasSuspended
     }
 
-    private func suspendNow(shouldSuspend: @MainActor () -> Bool, _ suspend: @MainActor () -> Void) {
+    private func suspendNow(
+        shouldSuspend: @MainActor () -> Bool,
+        onGraceEnded: @MainActor () -> Void,
+        _ suspend: @MainActor () -> Void
+    ) {
         suspendAttemptedInCurrentGrace = true
         suspendTask?.cancel()
         suspendTask = nil
+        onGraceEnded()
         if !didSuspendLinks, shouldSuspend() {
             didSuspendLinks = true
             suspend()
