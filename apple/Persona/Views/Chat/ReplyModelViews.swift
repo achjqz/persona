@@ -96,12 +96,16 @@ struct ReplyModelLabel: View, Equatable {
     @Environment(\.replyUsagePending) private var pendingUsage
     #if os(iOS)
     @Environment(\.messagePlacementHub) private var hub
-    #endif
     @StoredValue(ReplyModelWarningPrefs.hiddenKey) private var hideMismatch = ReplyModelWarningPrefs.hiddenByDefault
+    #endif
     @State private var showDetail = false
 
     private var shownModel: ReplyModel {
+        #if os(iOS)
         ReplyModelText.effective(model, hideMismatch: hideMismatch)
+        #else
+        model
+        #endif
     }
 
     private var showsUsage: Bool {
