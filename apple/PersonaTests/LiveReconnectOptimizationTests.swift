@@ -304,6 +304,66 @@ struct LiveReconnectOptimizationTests {
         #expect(retained.uncachedClientSession === secondUncached)
     }
 
+    @Test func hubHTTPPoolResetRotatesPinnedAndTasksKernelSessions() throws {
+        let pin = try #require(SPKIPin(digest: Data(repeating: 0xAB, count: 32)))
+        let pinnedURL = URL(string: "https://192.0.2.10:8443")!
+        let pinnedConfig = ServerConfig(url: pinnedURL, token: "t", spkiPin: HubTLSPin(pin))
+        let pinnedReq = URLRequest(url: pinnedURL.appendingPathComponent("api/v1/health"))
+
+        let firstPinned = pinnedConfig.session(for: pinnedReq, otherwise: HubHTTPPool.shared.session)
+        #expect(firstPinned === pinnedConfig.session(for: pinnedReq, otherwise: HubHTTPPool.shared.session))
+
+        let plainURL = URL(string: "https://tasks-pool-test.invalid")!
+        let plainConfig = ServerConfig(url: plainURL, token: "t")
+        let plainReq = URLRequest(url: plainURL.appendingPathComponent("api/v1/tasks"))
+        var pooledAPI = APIClient(config: plainConfig)
+        pooledAPI.useHubHTTPPool = true
+
+        let customSession = URLSession(configuration: .ephemeral)
+        defer { customSession.invalidateAndCancel() }
+        var customAPI = APIClient(config: plainConfig)
+        customAPI.useHubHTTPPool = true
+        customAPI.session = customSession
+
+        let firstTasksSession = TasksKernelTransportAdapter.resolveSession(
+            for: plainReq,
+            config: plainConfig,
+            session: pooledAPI.session,
+            useHubHTTPPool: pooledAPI.useHubHTTPPool
+        )
+        #expect(firstTasksSession === HubHTTPPool.shared.session)
+        #expect(
+            TasksKernelTransportAdapter.resolveSession(
+                for: plainReq,
+                config: plainConfig,
+                session: customAPI.session,
+                useHubHTTPPool: customAPI.useHubHTTPPool
+            ) === customSession
+        )
+
+        HubHTTPPool.shared.reset()
+
+        let secondPinned = pinnedConfig.session(for: pinnedReq, otherwise: HubHTTPPool.shared.session)
+        #expect(secondPinned !== firstPinned)
+        #expect(
+            TasksKernelTransportAdapter.resolveSession(
+                for: pinnedReq,
+                config: pinnedConfig,
+                session: pooledAPI.session,
+                useHubHTTPPool: pooledAPI.useHubHTTPPool
+            ) === secondPinned
+        )
+
+        let secondTasksSession = TasksKernelTransportAdapter.resolveSession(
+            for: plainReq,
+            config: plainConfig,
+            session: pooledAPI.session,
+            useHubHTTPPool: pooledAPI.useHubHTTPPool
+        )
+        #expect(secondTasksSession !== firstTasksSession)
+        #expect(secondTasksSession === HubHTTPPool.shared.session)
+    }
+
     @Test func lateFrameAndAuthoritativeErrorFromStaleAttemptAreIgnored() async throws {
         let server = try LoopbackWebSocketServer()
         server.suppressHelloCount = 10

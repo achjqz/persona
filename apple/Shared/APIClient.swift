@@ -288,11 +288,14 @@ nonisolated final class HubHTTPPool: Sendable {
         }
     }
 
-    /// Replaces both shared REST sessions with fresh pools and finishes/invalidates the previous ones after a short
-    /// grace delay so concurrent callers that just read `session`/`uncachedSession` before `reset()` finish creating
-    /// their `URLSessionTask` without hitting `NSGenericException` on an already-invalidated session, while all
-    /// subsequent lookups immediately use the fresh pools.
+    /// Replaces shared REST sessions (including SPKI-pinned hub sessions) with fresh pools and finishes/invalidates
+    /// the previous ones after a short grace delay so concurrent callers that just read a session before `reset()`
+    /// finish creating their `URLSessionTask` without hitting `NSGenericException` on an already-invalidated session,
+    /// while all subsequent lookups immediately use the fresh pools.
     func reset() {
+        if self === Self.shared {
+            HubPinSessionPool.reset()
+        }
         let previous = lock.withLock { state -> (URLSession?, URLSession?) in
             let old = (state.cached, state.uncached)
             state.cached = nil
@@ -336,6 +339,10 @@ nonisolated struct APIClient: Sendable {
     /// Live session resolved per request: honors explicit non-shared `session` overrides, else reads the active
     /// `HubHTTPPool.shared.session` when `useHubHTTPPool` is enabled, else `URLSession.shared`.
     var effectiveSession: URLSession {
+        Self.resolveSession(session, useHubHTTPPool: useHubHTTPPool)
+    }
+
+    static func resolveSession(_ session: URLSession, useHubHTTPPool: Bool) -> URLSession {
         session === URLSession.shared && useHubHTTPPool ? HubHTTPPool.shared.session : session
     }
 
