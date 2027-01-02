@@ -315,6 +315,9 @@ final class ConnectionStatus {
                     return true
                 }
             } else if !was || (pathGeneration > 1 && live.state != .connected && live.state != .idle) {
+                // Preserve the 60-second rejected-credential retry floor (docs/lessons/ios.md) so repeated
+                // VPN/interface flaps do not spam authenticated handshakes after a 401.
+                guard !live.rejected else { continue }
                 live.reconnectNow() // the backoff may be at 20 s: Telegram reconnects the moment the network is back
             } else {
                 // Another interface (e.g. Wi-Fi ↔ cellular): a socket on the old path can go silently dead, so replace

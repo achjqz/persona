@@ -230,6 +230,40 @@ struct LiveReconnectOptimizationTests {
         status.received(vpn, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
         #expect(live.generation > genInBackoff)
         try await waitUntil { live.state == .connected }
+
+        // A rejected credential (HTTP 401) must preserve its 60-second retry floor across both online-to-online
+        // path switches and offline-to-online flaps so repeated VPN/interface changes cannot spam auth attempts.
+        let unauthorized = HTTPURLResponse(url: config.url, statusCode: 401, httpVersion: nil, headerFields: nil)
+        live.handleSocketFailure(
+            URLError(.userAuthenticationRequired),
+            gen: live.generation,
+            response: unauthorized,
+            closeCode: .invalid,
+            closeReason: nil
+        )
+        #expect(live.rejected)
+        guard case .failed = live.state else {
+            Issue.record("expected .failed state after 401")
+            return
+        }
+        let genWhenRejected = live.generation
+        let retryFloor = try #require(live.nextTry)
+        #expect(retryFloor.timeIntervalSinceNow >= LiveConnection.rejectedRetry - 5)
+
+        let vpn2 = PathSignature(status: "satisfied", interfaces: ["wifi:en0", "other:utun5"], gateways: ["192.0.2.1"],
+                                 ipv4: true, ipv6: true, dns: true, expensive: false, constrained: false)
+        status.received(vpn2, link: .init(up: true, transport: .wifi, expensive: false, constrained: false), up: true, transport: .wifi)
+        #expect(live.generation == genWhenRejected)
+        #expect(live.rejected)
+        #expect(live.nextTry == retryFloor)
+
+        let down = PathSignature(status: "unsatisfied", interfaces: [], gateways: [],
+                                 ipv4: false, ipv6: false, dns: false, expensive: false, constrained: false)
+        status.received(down, link: .init(up: false, transport: .other, expensive: false, constrained: false), up: false, transport: .other)
+        status.received(wifi, link: .init(up: true, transport: .wifi, expensive: false, constrained: false), up: true, transport: .wifi)
+        #expect(live.generation == genWhenRejected)
+        #expect(live.rejected)
+        #expect(live.nextTry == retryFloor)
     }
 
     @Test func waitForInitialPathResumesOnceMonitorDeliversFirstPath() async {
