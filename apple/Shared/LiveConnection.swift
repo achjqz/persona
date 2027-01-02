@@ -776,16 +776,22 @@ final class LiveConnection {
     static let probeReplaceAfter: Duration = .milliseconds(2500)
     /// How long a foreground probe waits before starting a racing replacement socket while keeping the existing one open.
     static let defaultProbeHedgeAfter: Duration = .milliseconds(800)
-    /// Handshake + initial `hello` budget on fresh foreground attempts before failing fast and retrying.
-    static let defaultFastHandshakeTimeout: Duration = .seconds(8)
+    /// Handshake + initial `hello` budget on fresh foreground attempts (15 s accommodates high-latency Tailscale/DERP
+    /// paths where TCP + WS upgrade alone can take 7–11 s).
+    static let defaultFastHandshakeTimeout: Duration = .seconds(15)
     /// Handshake + initial `hello` budget once automatic reconnect backoff is underway.
     static let defaultHandshakeTimeout: Duration = .seconds(15)
-    /// How long an initial dial waits without `hello` before launching a second racing ephemeral socket.
-    static let defaultHedgeDelay: Duration = .milliseconds(1800)
+    /// Additional wait for the first server `hello` frame once `didOpenWithProtocol` has already succeeded, so a slow
+    /// TCP/WS upgrade that opens near the initial timeout is never cut short milliseconds before `hello` lands.
+    static let defaultPostOpenHelloTimeout: Duration = .seconds(10)
+    /// How long an initial dial waits without `hello` before launching a second racing ephemeral socket (5 s avoids
+    /// doubling TCP SYN load on normal or moderately slow links while still recovering stalled dials).
+    static let defaultHedgeDelay: Duration = .seconds(5)
     /// Foreground resume replaces an existing `.connecting` attempt once it has hung at least this long.
     static let staleConnectingAge: TimeInterval = 2.0
     @ObservationIgnored var fastHandshakeTimeout: Duration = LiveConnection.defaultFastHandshakeTimeout
     @ObservationIgnored var handshakeTimeout: Duration = LiveConnection.defaultHandshakeTimeout
+    @ObservationIgnored var postOpenHelloTimeout: Duration = LiveConnection.defaultPostOpenHelloTimeout
     @ObservationIgnored var hedgeDelay: Duration = LiveConnection.defaultHedgeDelay
     @ObservationIgnored var probeHedgeAfter: Duration = LiveConnection.defaultProbeHedgeAfter
     @ObservationIgnored private var lastPong = Date.distantPast
@@ -858,6 +864,12 @@ final class LiveConnection {
     #if DEBUG
     /// Observes each ephemeral `URLSession` created by `openSocket` in unit tests.
     @ObservationIgnored var onSocketSessionCreatedForTests: ((URLSession) -> Void)?
+    /// Emits fine-grained handshake/probe timing lines into `ChatTrace` in debug builds.
+    @ObservationIgnored var onTraceForDebug: ((String) -> Void)?
+
+    private func debugElapsedMs(since start: Date) -> Int {
+        max(0, Int((Date.now.timeIntervalSince(start) * 1000).rounded()))
+    }
     #endif
 
     func connect(_ config: ServerConfig) {
@@ -1192,6 +1204,9 @@ final class LiveConnection {
         handshakeWatchdogTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled, gen == self.generation, self.state == .connecting else { return }
+            #if DEBUG
+            self.onTraceForDebug?("ws watchdog-timeout gen=\(gen) +\(self.debugElapsedMs(since: self.attemptBegan))ms")
+            #endif
             self.cancelHedge()
             guard let primary = self.primaryAttempt else {
                 self.handleSocketFailure(URLError(.timedOut), gen: gen, response: nil, closeCode: .invalid, closeReason: nil)
@@ -1217,6 +1232,11 @@ final class LiveConnection {
         closeReason: String?
     ) {
         guard gen == generation else { return }
+        #if DEBUG
+        let role = hedgeAttempt?.task === sourceTask ? "hedge" : (primaryAttempt?.task === sourceTask ? "primary" : "other")
+        let nsErr = error as NSError
+        onTraceForDebug?("ws fail \(role) gen=\(gen) +\(debugElapsedMs(since: attemptBegan))ms err=\(nsErr.domain):\(nsErr.code)")
+        #endif
         if isAuthoritativeFailure(response: response, closeCode: closeCode) {
             handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
             return
@@ -1235,7 +1255,7 @@ final class LiveConnection {
             if let deadPrimary { retireSession(deadPrimary.session, cancel: false) }
             return
         }
-        guard primaryAttempt?.task === sourceTask || primaryAttempt == nil else { return }
+        guard primaryAttempt?.task === sourceTask else { return }
         handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
     }
 
@@ -1243,11 +1263,20 @@ final class LiveConnection {
         resumed = false // until this socket's hello says so
         cancelHandshakes(cancelSessions: true)
         let timeout = consecutiveFailures < 2 ? fastHandshakeTimeout : handshakeTimeout
+        #if DEBUG
+        onTraceForDebug?("ws dial gen=\(gen) timeout=\(Int(Self.timeoutSeconds(timeout)))s")
+        #endif
         let attempt = makeSocketAttempt(
             for: given,
             timeout: timeout,
             onOpen: { [weak self] t, callbacks in
                 guard let self, gen == self.generation, self.primaryAttempt?.task === t else { return }
+                #if DEBUG
+                self.onTraceForDebug?("ws open primary gen=\(gen) +\(self.debugElapsedMs(since: self.attemptBegan))ms")
+                #endif
+                // TCP + WS upgrade succeeded: refresh the watchdog with a dedicated post-open `hello` budget so a
+                // slow upgrade opening near `timeout` is not killed before `hello` arrives.
+                self.startHandshakeWatchdog(gen: gen, timeout: self.postOpenHelloTimeout)
                 self.receive(t, gen, callbacks: callbacks)
             },
             onFailure: { [weak self] t, error, response, closeCode, closeReason in
@@ -1273,12 +1302,20 @@ final class LiveConnection {
     }
 
     private func startHedgeSocket(_ given: ServerConfig, gen: Int, timeout: Duration) {
+        #if DEBUG
+        onTraceForDebug?("ws hedge-start gen=\(gen) +\(debugElapsedMs(since: attemptBegan))ms")
+        #endif
         let hedge = makeSocketAttempt(
             for: given,
             timeout: timeout,
             onOpen: { [weak self] t, callbacks in
                 guard let self, gen == self.generation,
                       self.hedgeAttempt?.task === t || self.primaryAttempt?.task === t else { return }
+                #if DEBUG
+                let role = self.hedgeAttempt?.task === t ? "hedge" : "primary"
+                self.onTraceForDebug?("ws open \(role) gen=\(gen) +\(self.debugElapsedMs(since: self.attemptBegan))ms")
+                #endif
+                self.startHandshakeWatchdog(gen: gen, timeout: self.postOpenHelloTimeout)
                 self.receive(t, gen, callbacks: callbacks)
             },
             onFailure: { [weak self] t, error, response, closeCode, closeReason in
@@ -1448,7 +1485,7 @@ final class LiveConnection {
 
     private func startProbeReplacement(_ given: ServerConfig, probeGen: Int, sent: Date) {
         cancelProbeReplacement()
-        let timeout = fastHandshakeTimeout
+        let timeout = handshakeTimeout
         let standby = makeSocketAttempt(
             for: given,
             timeout: timeout,
@@ -1457,6 +1494,7 @@ final class LiveConnection {
                 if self.probeReplacement?.task === standbyTask, probeGen == self.generation, self.state == .connected {
                     self.receiveStandby(standbyTask, probeGen: probeGen, sent: sent, callbacks: standbyCallbacks)
                 } else if self.primaryAttempt?.task === standbyTask {
+                    self.startHandshakeWatchdog(gen: self.generation, timeout: self.postOpenHelloTimeout)
                     self.receive(standbyTask, self.generation, callbacks: standbyCallbacks)
                 }
             },
@@ -1494,7 +1532,7 @@ final class LiveConnection {
         state = .connecting
         stalled = false
         nextTry = nil
-        startHandshakeWatchdog(gen: newGen, timeout: fastHandshakeTimeout)
+        startHandshakeWatchdog(gen: newGen, timeout: handshakeTimeout)
     }
 
     private func receiveStandby(_ t: URLSessionWebSocketTask, probeGen: Int, sent: Date, callbacks: LiveSocketCallbacks) {
@@ -1604,6 +1642,13 @@ final class LiveConnection {
 
     private func handleFrame(data: Data?, event: ServerEvent?, admissionError: (compat: HubCompat, message: String?)?,
                              meta: FrameMeta, topic: String?, sourceTask: URLSessionWebSocketTask? = nil) {
+        #if DEBUG
+        let winnerRole: String = if let sourceTask {
+            hedgeAttempt?.task === sourceTask ? "hedge" : "primary"
+        } else {
+            "local"
+        }
+        #endif
         if let sourceTask {
             if hedgeAttempt?.task === sourceTask {
                 // Hedged dial won the race: promote it and cancel the slower primary dial.
@@ -1654,6 +1699,9 @@ final class LiveConnection {
             if compat == .ok { clearIncompatibility() }
         }
         if first {
+            #if DEBUG
+            onTraceForDebug?("ws first-frame \(winnerRole) type=\(meta.type) gen=\(generation) +\(debugElapsedMs(since: attemptBegan))ms")
+            #endif
             consecutiveFailures = 0
             if config?.isDemo != true {
                 DevProbe.socket(.connected)

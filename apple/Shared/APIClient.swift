@@ -261,10 +261,9 @@ extension Set where Element == String {
     nonisolated func hasExtensionFeature(_ name: String) -> Bool { contains("extension_" + name) || contains("plugin_" + name) }
 }
 
-/// Managed `URLSession` pool for live hub REST traffic. Compared to `URLSession.shared`, it raises the per-host
-/// HTTP/1.1 connection limit so reconnect bursts do not head-of-line block critical catch-up requests, disables
-/// indefinite connectivity waits, and supports rotation across network switches and background resumes so stale pooled
-/// TCP connections are never reused.
+/// Managed `URLSession` pool for live hub REST traffic. Keeps the standard 6-connection per-host cap (avoiding SYN
+/// bursts on high-latency tunnels), disables indefinite connectivity waits, and supports rotation across network
+/// switches and background resumes so stale pooled TCP connections are never reused.
 nonisolated final class HubHTTPPool: Sendable {
     static let shared = HubHTTPPool()
     private let lock = OSAllocatedUnfairLock<URLSession?>(initialState: nil)
@@ -291,7 +290,7 @@ nonisolated final class HubHTTPPool: Sendable {
 
     private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.default
-        config.httpMaximumConnectionsPerHost = 12
+        config.httpMaximumConnectionsPerHost = 6
         config.waitsForConnectivity = false
         return URLSession(configuration: config)
     }

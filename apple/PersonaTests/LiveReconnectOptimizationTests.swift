@@ -111,6 +111,7 @@ struct LiveReconnectOptimizationTests {
         let live = LiveConnection()
         live.hedgeDelay = .zero
         live.fastHandshakeTimeout = .milliseconds(250)
+        live.postOpenHelloTimeout = .milliseconds(250)
         var attempts: [(ServerConfig, HubOutcome)] = []
         live.onAttempt = { cfg, outcome, _ in attempts.append((cfg, outcome)) }
         defer { live.disconnect() }
@@ -179,7 +180,7 @@ struct LiveReconnectOptimizationTests {
         server.suppressHelloCount = 1
         defer { server.stop() }
 
-        let status = ConnectionStatus()
+        let status = ConnectionStatus(startMonitor: false)
         let live = LiveConnection()
         live.hedgeDelay = .zero
         live.fastHandshakeTimeout = .seconds(5)
@@ -223,30 +224,58 @@ struct LiveReconnectOptimizationTests {
     }
 
     @Test func waitForInitialPathResumesOnceMonitorDeliversFirstPath() async {
-        let status = ConnectionStatus()
-        // Wait only when `pathGeneration == 0`; if NWPathMonitor already delivered on simulator, still returns cleanly.
-        if status.pathGeneration == 0 {
-            let waiter = Task { await status.waitForInitialPath(timeout: .seconds(2)) }
-            let sig = PathSignature(status: "satisfied", interfaces: ["cellular:pdp_ip0"], gateways: ["198.51.100.1"],
-                                    ipv4: true, ipv6: false, dns: true, expensive: true, constrained: false)
-            status.received(sig, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
-            await waiter.value
-            #expect(status.pathGeneration >= 1)
-            #expect(status.routeTransport == .cellular)
+        let status = ConnectionStatus(startMonitor: false)
+        let waiter = Task { await status.waitForInitialPath(timeout: .seconds(2)) }
+        let sig = PathSignature(status: "satisfied", interfaces: ["cellular:pdp_ip0"], gateways: ["198.51.100.1"],
+                                ipv4: true, ipv6: false, dns: true, expensive: true, constrained: false)
+        status.received(sig, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
+        await waiter.value
+        #expect(status.pathGeneration == 1)
+        #expect(status.routeTransport == .cellular)
+    }
+
+    @Test func watchdogTimeoutDoesNotDoubleFailWhenHedgeCancels() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 10 // HTTP 101 succeeds, but server never sends hello
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.hedgeDelay = .milliseconds(80)
+        live.fastHandshakeTimeout = .milliseconds(300)
+        live.postOpenHelloTimeout = .milliseconds(300)
+        var attempts: [(ServerConfig, HubOutcome)] = []
+        live.onAttempt = { cfg, outcome, _ in attempts.append((cfg, outcome)) }
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        // Wait for both primary and hedge to dial, then let the post-open watchdog fire.
+        try await waitUntil { server.acceptedCount >= 2 }
+        try await waitUntil {
+            if case .failed = live.state { return true }
+            return false
+        }
+        // Give the cancelled hedge's late -999 completion callback time to arrive.
+        try await Task.sleep(for: .milliseconds(150))
+
+        // Must report failure exactly once (not twice with a spurious -999 overwrite).
+        #expect(attempts.count == 1)
+        if case .failed(let msg) = live.state {
+            #expect(!msg.localizedCaseInsensitiveContains("cancel") && !msg.contains("已取消"))
         } else {
-            await status.waitForInitialPath(timeout: .milliseconds(50))
-            #expect(status.pathGeneration >= 1)
+            Issue.record("expected .failed state")
         }
     }
 
-    @Test func hubHTTPPoolRaisesPerHostLimitAndRotatesSession() {
+    @Test func hubHTTPPoolUsesIsolatedSessionAndRotatesOnReset() {
         let firstSession = HubHTTPPool.shared.session
-        #expect(firstSession.configuration.httpMaximumConnectionsPerHost == 12)
+        #expect(firstSession !== URLSession.shared)
+        #expect(firstSession.configuration.httpMaximumConnectionsPerHost == 6)
         #expect(firstSession.configuration.waitsForConnectivity == false)
         HubHTTPPool.shared.reset()
         let secondSession = HubHTTPPool.shared.session
         #expect(secondSession !== firstSession)
-        #expect(secondSession.configuration.httpMaximumConnectionsPerHost == 12)
+        #expect(secondSession.configuration.httpMaximumConnectionsPerHost == 6)
     }
 
     @Test func didConnectPrioritizesInteractionsAheadOfSecondaryRefreshes() async throws {
