@@ -2031,8 +2031,10 @@ final class AppModel {
         if group == hub?.group { AssistantNotificationsStore.shared.connected() }
         #endif
 
+        let requireConnected = link.live.state == .connected
         let runSecondaryRefreshes: @MainActor () -> Void = { [weak self, weak link] in
-            guard let self, let link, self.link(group) === link, link.live.state == .connected else { return }
+            guard let self, let link, self.link(group) === link,
+                  !requireConnected || link.live.state == .connected else { return }
             // Items the Handle Notification shortcut kept while this hub could not be reached (#3848).
             if let api = self.api(group) { Task { await ShortcutItemFlow.flush(api) } }
             #if os(iOS)
@@ -2071,11 +2073,16 @@ final class AppModel {
         if let interactionsDone {
             let connectGen = link.live.generation
             let gateID = UUID()
+            var capTask: Task<Void, Never>?
             catchUpGates[group] = (id: gateID, generation: connectGen, callbacks: [runSecondaryRefreshes])
             let release: @MainActor () -> Void = { [weak self, weak link] in
+                capTask?.cancel()
+                capTask = nil
                 guard let self, let gate = self.catchUpGates[group], gate.id == gateID else { return }
                 self.catchUpGates[group] = nil
-                guard let link, self.link(group) === link, link.live.generation == connectGen else { return }
+                guard let link, self.link(group) === link,
+                      link.live.generation == connectGen,
+                      !requireConnected || link.live.state == .connected else { return }
                 for callback in gate.callbacks { callback() }
             }
             Task { @MainActor in
@@ -2083,8 +2090,9 @@ final class AppModel {
                 release()
             }
             let cap = catchUpDeferLimit
-            Task { @MainActor in
+            capTask = Task { @MainActor in
                 try? await Task.sleep(for: cap)
+                guard !Task.isCancelled else { return }
                 release()
             }
         } else {

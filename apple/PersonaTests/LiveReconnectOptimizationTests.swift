@@ -269,13 +269,71 @@ struct LiveReconnectOptimizationTests {
 
     @Test func hubHTTPPoolUsesIsolatedSessionAndRotatesOnReset() {
         let firstSession = HubHTTPPool.shared.session
+        let firstUncached = HubHTTPPool.shared.uncachedSession
         #expect(firstSession !== URLSession.shared)
         #expect(firstSession.configuration.httpMaximumConnectionsPerHost == 6)
         #expect(firstSession.configuration.waitsForConnectivity == false)
+        #expect(firstUncached !== firstSession)
+        #expect(firstUncached.configuration.urlCache == nil)
+        #expect(firstUncached.configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(firstUncached.configuration.httpMaximumConnectionsPerHost == 6)
+        #expect(firstUncached.configuration.waitsForConnectivity == false)
+
+        // A retained `APIClient` with `useHubHTTPPool = true` must dynamically pick up the new sessions after `reset()`
+        // instead of holding onto an invalidated `URLSession`.
+        var retained = APIClient(config: ServerConfig(url: URL(string: "https://pool-test.invalid")!, token: "t"))
+        retained.useHubHTTPPool = true
+        #expect(retained.effectiveSession === firstSession)
+        #expect(retained.uncachedClientSession === firstUncached)
+
         HubHTTPPool.shared.reset()
         let secondSession = HubHTTPPool.shared.session
+        let secondUncached = HubHTTPPool.shared.uncachedSession
         #expect(secondSession !== firstSession)
-        #expect(secondSession.configuration.httpMaximumConnectionsPerHost == 6)
+        #expect(secondUncached !== firstUncached)
+        #expect(retained.effectiveSession === secondSession)
+        #expect(retained.uncachedClientSession === secondUncached)
+    }
+
+    @Test func lateFrameAndAuthoritativeErrorFromStaleAttemptAreIgnored() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 10
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.hedgeDelay = .zero
+        live.fastHandshakeTimeout = .seconds(5)
+        var attempts: [(ServerConfig, HubOutcome)] = []
+        live.onAttempt = { cfg, outcome, _ in attempts.append((cfg, outcome)) }
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        try await waitUntil { live.state == .connecting && server.acceptedCount == 1 }
+        let staleTask = try #require(live.activeTaskForTests)
+        let failedGen = live.generation
+
+        // Fail the current attempt (keeping `generation == failedGen`, clearing `task` and `primaryAttempt`).
+        live.handleSocketFailure(URLError(.timedOut), gen: failedGen, response: nil, closeCode: .invalid, closeReason: nil)
+        guard case .failed = live.state else {
+            Issue.record("expected .failed state")
+            return
+        }
+        #expect(attempts.count == 1)
+
+        // A late authoritative 401 from the already-failed socket on the same generation must NOT double-fail.
+        let unauthorized = HTTPURLResponse(url: config.url, statusCode: 401, httpVersion: nil, headerFields: nil)
+        live.handleAttemptFailureForTests(staleTask, error: URLError(.userAuthenticationRequired), gen: failedGen,
+                                          response: unauthorized, closeCode: .invalid, closeReason: nil)
+        #expect(attempts.count == 1)
+        #expect(!live.rejected)
+
+        // A late frame from the already-failed socket on the same generation must NOT resurrect a zombie `.connected`.
+        let helloData = Data(#"{"type":"hello","hub_id":"h1","features":[]}"#.utf8)
+        live.handleFrameForTests(data: helloData, sourceTask: staleTask)
+        if case .connected = live.state {
+            Issue.record("stale frame resurrected zombie .connected with nil task")
+        }
     }
 
     @Test func didConnectPrioritizesInteractionsAheadOfSecondaryRefreshes() async throws {
@@ -288,12 +346,6 @@ struct LiveReconnectOptimizationTests {
             defaults.removePersistentDomain(forName: suiteName)
         }
 
-        let hub = PairedHub(
-            id: "catchup-hub",
-            config: ServerConfig(url: URL(string: "https://catchup-hub.invalid")!, token: "t"),
-            group: "",
-            hubID: "catchup-hub"
-        )
         let recordedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
         let fake = FakeHub()
         fake.on("GET", "/api/v1/interactions") { _ in
@@ -308,18 +360,37 @@ struct LiveReconnectOptimizationTests {
             recordedPaths.withLock { $0.append("/api/v1/hub/update") }
             return Data(#"{"channel":"stable","current_build":1}"#.utf8)
         }
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+        let liveHub = PairedHub(
+            id: "catchup-hub",
+            config: ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t"),
+            group: "",
+            hubID: "catchup-hub"
+        )
         let model = AppModel(
             stateFolder: stateFolder,
-            readHubRegistry: { .registry(HubRegistry(hubs: [hub])) },
+            readHubRegistry: { .registry(HubRegistry(hubs: [liveHub])) },
             hubSelectionDefaults: defaults,
             deferBootDraftsLoad: true
         )
         model.apiForTests = fake.client
-        model.didConnect("")
-        try await waitUntil { !model.connection.catchingUp }
+        model.link("")?.transportForTests = fake.client.transport
+        model.link("")?.live.connect(liveHub.config)
+        defer { model.link("")?.live.disconnect() }
+        try await waitUntil {
+            let paths = recordedPaths.withLock { $0 }
+            return paths.contains("/api/v1/interactions")
+                && paths.contains("/api/v1/read-settings")
+                && paths.contains("/api/v1/hub/update")
+        }
 
         let paths = recordedPaths.withLock { $0 }
-        #expect(paths.first == "/api/v1/interactions")
+        let ixIndex = try #require(paths.firstIndex(of: "/api/v1/interactions"))
+        let readSettingsIndex = try #require(paths.firstIndex(of: "/api/v1/read-settings"))
+        let hubUpdateIndex = try #require(paths.firstIndex(of: "/api/v1/hub/update"))
+        #expect(ixIndex < readSettingsIndex)
+        #expect(ixIndex < hubUpdateIndex)
     }
 
     @Test func afterReconnectCatchUpReleasesAtDeferLimitEvenWhenInteractionsStalls() async throws {
@@ -363,6 +434,287 @@ struct LiveReconnectOptimizationTests {
         try await waitUntil { deferredRan }
         let elapsed = started.duration(to: .now)
         #expect(elapsed < .seconds(1))
+    }
+
+    @Test func droppedSocketCancelsDeferredReconnectAndHelloRefreshes() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-drop-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.drop.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+        let hub = PairedHub(
+            id: "drop-hub",
+            config: ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t"),
+            group: "",
+            hubID: "drop-hub"
+        )
+        let secondaryHit = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let client = APIClient(config: hub.config, transport: { req in
+            if req.path == "/api/v1/interactions" {
+                try await Task.sleep(for: .milliseconds(250))
+                return Data("[]".utf8)
+            }
+            if req.path == "/api/v1/read-settings" || req.path == "/api/v1/hub/update" {
+                secondaryHit.withLock { $0 = true }
+            }
+            return Data("{}".utf8)
+        })
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry(hubs: [hub])) },
+            hubSelectionDefaults: defaults,
+            deferBootDraftsLoad: true
+        )
+        model.apiForTests = client
+        model.catchUpDeferLimit = .milliseconds(200)
+        let link = try #require(model.link(""))
+        link.live.connect(hub.config)
+        defer { link.live.disconnect() }
+        try await waitUntil { link.live.state == .connected }
+
+        var deferredHelloRan = false
+        model.afterReconnectCatchUp(group: "") { deferredHelloRan = true }
+        // Drop the live socket while `interactions()` and the defer cap are still pending (same generation).
+        link.live.handleSocketFailure(URLError(.networkConnectionLost), gen: link.live.generation, response: nil,
+                                      closeCode: .invalid, closeReason: nil)
+        try await Task.sleep(for: .milliseconds(350))
+
+        #expect(!deferredHelloRan)
+        #expect(!secondaryHit.withLock { $0 })
+    }
+
+    /// Bounded seeded state-machine property test covering the new dual-socket hedged handshake / stale-frame /
+    /// authoritative-error / session-lifecycle invariants in `LiveConnection` alongside `AppModel.catchUpGates`
+    /// transitions (`REVIEW.md` New-FSM anti-rot).
+    @Test func seededModelBasedHedgedHandshakeAndCatchUpGatePreservesInvariants() async throws {
+        struct SeededRNG {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                return state
+            }
+            mutating func nextInt(_ upper: Int) -> Int { Int(next() % UInt64(upper)) }
+        }
+
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 500
+        defer { server.stop() }
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        let helloData = Data(#"{"type":"hello","hub_id":"h1","features":[]}"#.utf8)
+        let unauthorized = HTTPURLResponse(url: config.url, statusCode: 401, httpVersion: nil, headerFields: nil)
+
+        var hedgeStarts = 0
+        var hedgeWins = 0
+        var hedgePromotions = 0
+        var hedgeFailures = 0
+        var staleFramesRejected = 0
+        var staleAuthRejected = 0
+
+        for seed: UInt64 in [0xA11CE, 0xBEEF42, 0xC0FFEE99, 0xD00D1234] {
+            var rng = SeededRNG(state: seed)
+            let live = LiveConnection()
+            live.hedgeDelay = .zero
+            live.fastHandshakeTimeout = .seconds(10)
+            live.postOpenHelloTimeout = .seconds(10)
+            var failuresByGen: [Int: Int] = [:]
+            live.onAttempt = { _, outcome, _ in
+                if outcome != .answers {
+                    failuresByGen[live.generation, default: 0] += 1
+                }
+            }
+            defer { live.disconnect() }
+
+            var knownStaleTasks: [URLSessionWebSocketTask] = []
+            var lastGen = live.generation
+
+            live.connect(config)
+            try await waitUntil { live.state == .connecting && live.activeTaskForTests != nil }
+
+            for _ in 0..<80 {
+                let action = rng.nextInt(10)
+                switch action {
+                case 0, 8:
+                    // Launch dual-socket hedge attempt if currently connecting without a hedge.
+                    if live.state == .connecting, live.hedgeTaskForTests == nil {
+                        live.startHedgeForTests()
+                        if live.hedgeTaskForTests != nil { hedgeStarts += 1 }
+                    }
+                case 1:
+                    // Hedge wins hello frame and cancels primary (primary becomes a stale loser).
+                    if live.state == .connecting, let hedge = live.hedgeTaskForTests {
+                        if let primary = live.activeTaskForTests { knownStaleTasks.append(primary) }
+                        live.handleFrameForTests(data: helloData, sourceTask: hedge)
+                        #expect(live.state == .connected)
+                        #expect(live.activeTaskForTests === hedge)
+                        #expect(live.hedgeTaskForTests == nil)
+                        hedgeWins += 1
+                    }
+                case 2:
+                    // Primary fails while hedge is active: must seamlessly promote hedge without failing generation.
+                    if live.state == .connecting, let primary = live.activeTaskForTests, let hedge = live.hedgeTaskForTests {
+                        let genBefore = live.generation
+                        knownStaleTasks.append(primary)
+                        live.handleAttemptFailureForTests(primary, error: URLError(.timedOut),
+                                                          gen: genBefore, response: nil,
+                                                          closeCode: .invalid, closeReason: nil)
+                        #expect(live.state == .connecting)
+                        #expect(live.activeTaskForTests === hedge)
+                        #expect(live.hedgeTaskForTests == nil)
+                        hedgePromotions += 1
+                    }
+                case 3:
+                    // Hedge fails non-authoritatively while primary is active: primary must stay connecting.
+                    if live.state == .connecting, let primary = live.activeTaskForTests, let hedge = live.hedgeTaskForTests {
+                        knownStaleTasks.append(hedge)
+                        live.handleAttemptFailureForTests(hedge, error: URLError(.timedOut),
+                                                          gen: live.generation, response: nil,
+                                                          closeCode: .invalid, closeReason: nil)
+                        #expect(live.state == .connecting)
+                        #expect(live.activeTaskForTests === primary)
+                        #expect(live.hedgeTaskForTests == nil)
+                        hedgeFailures += 1
+                    }
+                case 4:
+                    // Deliver a valid hello frame on the active primary task if connecting.
+                    if live.state == .connecting, let active = live.activeTaskForTests {
+                        if let hedge = live.hedgeTaskForTests { knownStaleTasks.append(hedge) }
+                        live.handleFrameForTests(data: helloData, sourceTask: active)
+                    }
+                case 5:
+                    // Inject a late frame from a previously superseded/failed task on the current generation.
+                    if let stale = knownStaleTasks.last {
+                        let stateBefore = live.state
+                        live.handleFrameForTests(data: helloData, sourceTask: stale)
+                        if case .failed = stateBefore {
+                            if case .connected = live.state {
+                                Issue.record("seed \(seed): stale frame resurrected zombie .connected")
+                            }
+                            staleFramesRejected += 1
+                        } else if case .connected = stateBefore {
+                            staleFramesRejected += 1
+                        }
+                    }
+                case 6:
+                    // Inject a late authoritative 401 from a stale task: must never tear down or double-fail.
+                    if let stale = knownStaleTasks.last {
+                        let wasConnected = live.state == .connected
+                        live.handleAttemptFailureForTests(stale, error: URLError(.userAuthenticationRequired),
+                                                          gen: live.generation, response: unauthorized,
+                                                          closeCode: .invalid, closeReason: nil)
+                        if wasConnected {
+                            #expect(live.state == .connected)
+                            #expect(!live.rejected)
+                        }
+                        staleAuthRejected += 1
+                    }
+                case 7:
+                    // Fail the active task (non-authoritative) when no hedge is active.
+                    if let active = live.activeTaskForTests, live.hedgeTaskForTests == nil {
+                        knownStaleTasks.append(active)
+                        live.handleAttemptFailureForTests(active, error: URLError(.timedOut),
+                                                          gen: live.generation, response: nil,
+                                                          closeCode: .invalid, closeReason: nil)
+                    }
+                default:
+                    // Trigger an immediate reconnect (replaces only when not healthy `.connected`).
+                    if live.state != .connected {
+                        if let active = live.activeTaskForTests { knownStaleTasks.append(active) }
+                        if let hedge = live.hedgeTaskForTests { knownStaleTasks.append(hedge) }
+                        live.reconnectNow()
+                    }
+                }
+
+                // Core invariants checked after every single transition:
+                #expect(live.generation >= lastGen)
+                lastGen = live.generation
+                if case .connected = live.state {
+                    #expect(live.activeTaskForTests != nil, "seed \(seed): zombie .connected with nil task")
+                }
+                for (gen, count) in failuresByGen {
+                    #expect(count <= 1, "seed \(seed): generation \(gen) reported \(count) failures")
+                }
+            }
+
+            live.disconnect()
+            #expect(live.ownedSessionCountForTests == 0, "seed \(seed): leaked URLSession after disconnect")
+        }
+
+        // Anti-vacuity reachability assertions for dual-socket hedge and stale-callback transitions.
+        #expect(hedgeStarts > 0)
+        #expect(hedgeWins > 0)
+        #expect(hedgePromotions > 0)
+        #expect(hedgeFailures > 0)
+        #expect(staleFramesRejected > 0)
+        #expect(staleAuthRejected > 0)
+
+        // Seeded property verification of `AppModel.catchUpGates` across completion, cap-timeout, and live-drop paths.
+        var releasedByCompletion = 0
+        var releasedByCap = 0
+        var cancelledByDrop = 0
+        for scenario in 0..<6 {
+            let stateFolder = FileManager.default.temporaryDirectory
+                .appending(path: "LiveReconnectOptimizationTests-fsm-gate-\(UUID().uuidString)", directoryHint: .isDirectory)
+            let suiteName = "LiveReconnectOptimizationTests.fsmgate.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer {
+                try? FileManager.default.removeItem(at: stateFolder)
+                defaults.removePersistentDomain(forName: suiteName)
+            }
+
+            let gateHub = PairedHub(id: "gate-\(scenario)", config: config, group: "", hubID: "gate-\(scenario)")
+            let mode = scenario % 3 // 0 = fast completion, 1 = stall past cap, 2 = drop before release
+            let client = APIClient(config: config, transport: { req in
+                if req.path == "/api/v1/interactions" {
+                    if mode == 0 {
+                        return Data("[]".utf8)
+                    } else {
+                        try await Task.sleep(for: .milliseconds(350))
+                        return Data("[]".utf8)
+                    }
+                }
+                return Data("{}".utf8)
+            })
+            let model = AppModel(
+                stateFolder: stateFolder,
+                readHubRegistry: { .registry(HubRegistry(hubs: [gateHub])) },
+                hubSelectionDefaults: defaults,
+                deferBootDraftsLoad: true
+            )
+            model.apiForTests = client
+            model.catchUpDeferLimit = .milliseconds(80)
+            let link = try #require(model.link(""))
+            link.live.hedgeDelay = .zero
+            link.live.connect(config)
+            defer { link.live.disconnect() }
+            try await waitUntil { link.live.state == .connecting && link.live.activeTaskForTests != nil }
+            let active = try #require(link.live.activeTaskForTests)
+            link.live.handleFrameForTests(data: helloData, sourceTask: active)
+            #expect(link.live.state == .connected)
+
+            var callbackCalls = 0
+            model.afterReconnectCatchUp(group: "") { callbackCalls += 1 }
+            if mode == 2 {
+                link.live.handleSocketFailure(URLError(.networkConnectionLost), gen: link.live.generation,
+                                              response: nil, closeCode: .invalid, closeReason: nil)
+                try await Task.sleep(for: .milliseconds(160))
+                #expect(callbackCalls == 0, "scenario \(scenario): deferred callback ran after live drop")
+                cancelledByDrop += 1
+            } else {
+                try await waitUntil { callbackCalls == 1 }
+                try await Task.sleep(for: .milliseconds(120))
+                #expect(callbackCalls == 1, "scenario \(scenario): deferred callback fired \(callbackCalls) times")
+                if mode == 0 { releasedByCompletion += 1 } else { releasedByCap += 1 }
+            }
+        }
+        #expect(releasedByCompletion > 0)
+        #expect(releasedByCap > 0)
+        #expect(cancelledByDrop > 0)
     }
 
     @Test func persistedPreferredRouteLeadsColdStartOrderPerTransport() async throws {

@@ -231,7 +231,8 @@ final class HubLink: Identifiable {
     var loadsHealth: Bool { currentFeatures.loadsHealth }
     var allowsPhoneHealth: Bool { currentFeatures.allowsPhoneHealth }
     var api: APIClient {
-        var c = APIClient(config: config, session: HubHTTPPool.shared.session, group: group)
+        var c = APIClient(config: config, group: group)
+        c.useHubHTTPPool = true
         c.requestRoute = { [weak live] in try await live?.waitForRoute() }
         c.extensionsAPI = hello.features.isEmpty ? Self.remembersExtensions(group) : features.contains("extensions")
         if hasCurrentHello { c.helloTaskRouteFeatures = TaskRouteFeatures(features) }

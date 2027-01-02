@@ -870,6 +870,33 @@ final class LiveConnection {
     private func debugElapsedMs(since start: Date) -> Int {
         max(0, Int((Date.now.timeIntervalSince(start) * 1000).rounded()))
     }
+
+    var activeTaskForTests: URLSessionWebSocketTask? { task }
+    var hedgeTaskForTests: URLSessionWebSocketTask? { hedgeAttempt?.task }
+    var ownedSessionCountForTests: Int { ownedSessions.withLock(\.count) }
+
+    func startHedgeForTests() {
+        guard state == .connecting, hedgeAttempt == nil, let currentConfig = config else { return }
+        startHedgeSocket(currentConfig, gen: generation, timeout: handshakeTimeout)
+    }
+
+    func handleAttemptFailureForTests(
+        _ sourceTask: URLSessionWebSocketTask,
+        error: Error,
+        gen: Int,
+        response: URLResponse?,
+        closeCode: URLSessionWebSocketTask.CloseCode,
+        closeReason: String?
+    ) {
+        handleAttemptFailure(sourceTask, error: error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+    }
+
+    func handleFrameForTests(data: Data, sourceTask: URLSessionWebSocketTask?) {
+        let meta = Self.frameMeta(for: data)
+        let event = ServerEvent.decode(data)
+        let admissionError = ServerEvent.decodeAdmissionError(data)
+        handleFrame(data: data, event: event, admissionError: admissionError, meta: meta, topic: meta.type, sourceTask: sourceTask)
+    }
     #endif
 
     func connect(_ config: ServerConfig) {
@@ -1212,8 +1239,10 @@ final class LiveConnection {
                 self.handleSocketFailure(URLError(.timedOut), gen: gen, response: nil, closeCode: .invalid, closeReason: nil)
                 return
             }
-            primary.task.cancel(with: .goingAway, reason: nil)
+            // Claim the one-shot failure lock with `.timedOut` BEFORE cancelling the task so URLSession's delegate
+            // queue cannot beat us with `NSURLErrorCancelled (-999)`.
             primary.callbacks.reportFailure(URLError(.timedOut), response: primary.task.response, closeCode: .invalid, closeReason: nil)
+            primary.task.cancel(with: .goingAway, reason: nil)
         }
     }
 
@@ -1237,6 +1266,9 @@ final class LiveConnection {
         let nsErr = error as NSError
         onTraceForDebug?("ws fail \(role) gen=\(gen) +\(debugElapsedMs(since: attemptBegan))ms err=\(nsErr.domain):\(nsErr.code)")
         #endif
+        // Ignore stale or already-cancelled sockets before inspecting authoritative status so a late 401/1008 from
+        // a cancelled loser cannot double-fail or tear down a live `.connected` winner on the same generation.
+        guard primaryAttempt?.task === sourceTask || hedgeAttempt?.task === sourceTask else { return }
         if isAuthoritativeFailure(response: response, closeCode: closeCode) {
             handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
             return
@@ -1665,8 +1697,9 @@ final class LiveConnection {
                 task = sourceTask
             } else if primaryAttempt?.task === sourceTask {
                 cancelHedge()
-            } else if task != nil && task !== sourceTask {
-                // Late frame from a superseded socket attempt.
+            } else {
+                // Late frame from a superseded or already-failed socket attempt (including when `task == nil` after
+                // `handleSocketFailure` on the same generation): ignore so we never resurrect a zombie `.connected`.
                 return
             }
         }
@@ -1952,7 +1985,7 @@ final class LiveConnection {
     /// Main-conversation display copies are sent only to clients that deduplicate their aggregate views.
     nonisolated static let approvalMirrorsFeature = "approval_mirrors"
 
-    private static let deviceRelayFrameTypes: Set<String> = ["device_relay_call", "device_relay_cancel"]
+    private nonisolated static let deviceRelayFrameTypes: Set<String> = ["device_relay_call", "device_relay_cancel"]
 
     /// `FrameMeta.read` only decodes frame types that move the broadcast cursor. Relay calls and cancellations do not,
     /// so decode their outer `type` once here; large unrelated frames (session lists) keep the cheap byte scan.
