@@ -2070,43 +2070,47 @@ final class AppModel {
 
         if let interactionsDone {
             let connectGen = link.live.generation
-            let gate = Task { @MainActor in
-                await withTaskGroup(of: Void.self) { race in
-                    race.addTask { await interactionsDone.value }
-                    race.addTask { try? await Task.sleep(for: .milliseconds(1500)) }
-                    _ = await race.next()
-                    race.cancelAll()
-                }
+            let gateID = UUID()
+            catchUpGates[group] = (id: gateID, generation: connectGen, callbacks: [runSecondaryRefreshes])
+            let release: @MainActor () -> Void = { [weak self, weak link] in
+                guard let self, let gate = self.catchUpGates[group], gate.id == gateID else { return }
+                self.catchUpGates[group] = nil
+                guard let link, self.link(group) === link, link.live.generation == connectGen else { return }
+                for callback in gate.callbacks { callback() }
             }
-            catchUpGates[group] = (generation: connectGen, task: gate)
-            afterReconnectCatchUp(group: group, runSecondaryRefreshes)
+            Task { @MainActor in
+                await interactionsDone.value
+                release()
+            }
+            let cap = catchUpDeferLimit
+            Task { @MainActor in
+                try? await Task.sleep(for: cap)
+                release()
+            }
         } else {
             catchUpGates[group] = nil
             runSecondaryRefreshes()
         }
     }
 
+    /// Maximum time secondary reconnect/hello refreshes wait for `interactions()` before launching anyway, so a
+    /// stalled `/api/v1/interactions` request never blocks sidebar pages or Persona conversations.
+    @ObservationIgnored var catchUpDeferLimit: Duration = .milliseconds(800)
+
     /// Defers non-critical reconnect/hello REST refreshes until the active reconnect's `interactions()` completes
-    /// (capped at 1.5 s) so background reads cannot starve first-screen catch-up. Runs immediately when no catch-up
-    /// gate is active (resumed reconnects or direct unit-test calls to `handle(.hello)`).
-    @ObservationIgnored var catchUpGates: [String: (generation: Int, task: Task<Void, Never>)] = [:]
+    /// or `catchUpDeferLimit` elapses (whichever comes first). Runs immediately when no catch-up gate is active
+    /// (resumed reconnects or direct unit-test calls to `handle(.hello)`).
+    @ObservationIgnored var catchUpGates: [String: (id: UUID, generation: Int, callbacks: [@MainActor () -> Void])] = [:]
 
     func afterReconnectCatchUp(group: String, _ work: @escaping @MainActor () -> Void) {
         guard let link = link(group),
-              let gate = catchUpGates[group],
+              var gate = catchUpGates[group],
               gate.generation == link.live.generation else {
             work()
             return
         }
-        let connectGen = gate.generation
-        Task { @MainActor [weak self, weak link] in
-            await gate.task.value
-            guard let self, let link, self.link(group) === link, link.live.generation == connectGen else { return }
-            if self.catchUpGates[group]?.generation == connectGen {
-                self.catchUpGates[group] = nil
-            }
-            work()
-        }
+        gate.callbacks.append(work)
+        catchUpGates[group] = gate
     }
 
     static func catchUpPart(_ key: SessionKey) -> String { "chat:\(key.path)" }

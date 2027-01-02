@@ -322,6 +322,49 @@ struct LiveReconnectOptimizationTests {
         #expect(paths.first == "/api/v1/interactions")
     }
 
+    @Test func afterReconnectCatchUpReleasesAtDeferLimitEvenWhenInteractionsStalls() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-defer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.defer.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "defer-hub",
+            config: ServerConfig(url: URL(string: "https://defer-hub.invalid")!, token: "t"),
+            group: "",
+            hubID: "defer-hub"
+        )
+        let client = APIClient(config: hub.config, transport: { req in
+            if req.path == "/api/v1/interactions" {
+                try await Task.sleep(for: .seconds(10))
+                return Data("[]".utf8)
+            }
+            return Data("{}".utf8)
+        })
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry(hubs: [hub])) },
+            hubSelectionDefaults: defaults,
+            deferBootDraftsLoad: true
+        )
+        model.apiForTests = client
+        model.catchUpDeferLimit = .milliseconds(120)
+        model.didConnect("")
+
+        var deferredRan = false
+        model.afterReconnectCatchUp(group: "") { deferredRan = true }
+        #expect(!deferredRan)
+
+        let started = ContinuousClock.now
+        try await waitUntil { deferredRan }
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .seconds(1))
+    }
+
     @Test func persistedPreferredRouteLeadsColdStartOrderPerTransport() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "LiveReconnectOptimizationTests-\(UUID().uuidString)", directoryHint: .isDirectory)
