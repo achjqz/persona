@@ -1944,54 +1944,12 @@ final class AppModel {
         registerPhone(link)
         // Phone tool results answered while the socket was down: the hub matches them to their calls by call_id (#4456).
         toolResults.flush(group: group, on: link.live)
-        // Items the Handle Notification shortcut kept while this hub could not be reached (#3848).
-        if let api = api(group) { Task { await ShortcutItemFlow.flush(api) } }
         #if os(iOS)
         LiveActivityController.shared.reconnected(group: group)
-        if group == hub?.group { Task { _ = await HealthOfflineCacheSync.shared.retryPending(model: self) } }
         #endif
         // The hub resumed its broadcasts (docs/operations/hub-restart.md): what this app missed follows the hello, and the
         // connection's snapshot (machines, sessions, pending interactions) is whole: nothing to fetch again, no Updating….
         let plan = ReconnectPlan(resumed: link.live.resumed)
-        // Manual mark as read (#7356): each hub's own switch, read again on every connect (another device may have flipped it)
-        Task { await refreshReadSettings(group) }
-        #if os(iOS)
-        // Push grading's switch likewise: the next notifications read asks for it (#41159).
-        if group == hub?.group { AssistantNotificationsStore.shared.connected() }
-        #endif
-        // A resumed socket can have missed the last total too. Reserve the read before the first replayed push.
-        if link.refreshSidebarOnConnect {
-            let totals = AssistantSidebarTotals()
-            link.sidebarTotals = totals
-            if group == hub?.group, let api {
-                let sequence = beginAssistantSettingsRead()
-                let generation = assistantPageGeneration
-                Task {
-                    guard let state = try? await api.assistantSidebar(),
-                          generation == assistantPageGeneration, showsPage(of: api) else { return }
-                    totals.snapshot(state.sidebar, from: state.manager, requested: api.shownManager,
-                                    defaultID: managerRoster?.defaultID, sequence: sequence)
-                }
-            }
-        }
-        link.refreshSidebarOnConnect = true
-        if group == hub?.group {
-            #if os(iOS)
-            refreshStarred()
-            refreshAssistantNotifications()
-            #endif
-            // The hub's version and whether an update is out or under way (an older hub has no such page: nil).
-            Task { hubUpdate = try? await api?.hubUpdate() }
-            if plan.refetch {
-                Task { await personas.refresh(api) }
-                LarkSync.shared.reconnected()
-                InboxStore.shared.reload()
-                TodoStore.shared.reloadAutomatically() // a reconnect is not the owner's read
-                TasksStore.shared.reconnected()
-                SavedPromptStore.shared.reload()
-            }
-        }
-        if plan.refetch { AgentSync.shared.schedule() }
         // A new socket is a new client for the hub: the Files / Git panes' folders are told again and refreshed (#3089).
         fsLive.reconnected(group: group)
         // Waiting messages get a whole minute on the new socket before they fail (`OutboxWait`).
@@ -2001,7 +1959,6 @@ final class AppModel {
         // Paths whose lookup failed while the hub was unreachable are looked up again (#4352).
         filePresence.reconnected(group: group)
         let mine = subscribed.filter { $0.group == group }
-        refreshHeldSessionDetails(group)
         // Updating… until the open chats' backlog and the pending interactions are in (ConnectionStatus); nothing when
         // resumed (an empty catch-up only lets the outbox go).
         connection.startCatchUp(group, plan.refetch ? [Self.interactionsPart(group)] + mine.map(Self.catchUpPart) : [])
@@ -2028,14 +1985,91 @@ final class AppModel {
                 Task { await fill(key, shouldApply: { self.isSubscribed(key) && self.existingChat(key) === store }) }
             }
         }
-        guard plan.refetch else { return }
-        // Questions answered on the computer while the socket was down are gone from the hub: drop their cards.
-        Task {
-            defer { connection.caughtUp(Self.interactionsPart(group)) }
-            let asked = Date.now
-            guard let ixs = try? await api(group)?.interactions() else { return }
-            replaceInteractions(group, ixs, askedAt: asked)
-            summariesChanged()
+        // Launch `interactions()` BEFORE secondary background REST refreshes so it claims the first HTTP/1.1 slot
+        // instead of queuing behind a dozen lower-priority reconnect reads and stalling `Updating…` until `catchUpLimit`.
+        var interactionsDone: Task<Void, Never>?
+        if plan.refetch {
+            interactionsDone = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.connection.caughtUp(Self.interactionsPart(group)) }
+                let asked = Date.now
+                guard let ixs = try? await self.api(group)?.interactions() else { return }
+                self.replaceInteractions(group, ixs, askedAt: asked)
+                self.summariesChanged()
+            }
+        }
+
+        // Reserve sidebar totals before any replayed push lands, even if the HTTP fetch itself runs after catch-up.
+        let shouldReadSidebar = link.refreshSidebarOnConnect
+        let sidebarTotals: AssistantSidebarTotals?
+        let sidebarSequence: Int?
+        let sidebarGeneration = assistantPageGeneration
+        if shouldReadSidebar {
+            let totals = AssistantSidebarTotals()
+            link.sidebarTotals = totals
+            sidebarTotals = totals
+            sidebarSequence = group == hub?.group ? beginAssistantSettingsRead() : nil
+        } else {
+            sidebarTotals = nil
+            sidebarSequence = nil
+        }
+        link.refreshSidebarOnConnect = true
+        #if os(iOS)
+        // Push grading's switch likewise: the next notifications read asks for it (#41159).
+        if group == hub?.group { AssistantNotificationsStore.shared.connected() }
+        #endif
+
+        let runSecondaryRefreshes: @MainActor () -> Void = { [weak self, weak link] in
+            guard let self, let link, self.link(group) === link, link.live.state == .connected else { return }
+            // Items the Handle Notification shortcut kept while this hub could not be reached (#3848).
+            if let api = self.api(group) { Task { await ShortcutItemFlow.flush(api) } }
+            #if os(iOS)
+            if group == self.hub?.group { Task { _ = await HealthOfflineCacheSync.shared.retryPending(model: self) } }
+            #endif
+            // Manual mark as read (#7356): each hub's own switch, read again on every connect (another device may have flipped it)
+            Task { await self.refreshReadSettings(group) }
+            if let totals = sidebarTotals, let sequence = sidebarSequence, group == self.hub?.group, let api = self.api {
+                Task {
+                    guard let state = try? await api.assistantSidebar(),
+                          sidebarGeneration == self.assistantPageGeneration, self.showsPage(of: api) else { return }
+                    totals.snapshot(state.sidebar, from: state.manager, requested: api.shownManager,
+                                    defaultID: self.managerRoster?.defaultID, sequence: sequence)
+                }
+            }
+            if group == self.hub?.group {
+                #if os(iOS)
+                self.refreshStarred()
+                self.refreshAssistantNotifications()
+                #endif
+                // The hub's version and whether an update is out or under way (an older hub has no such page: nil).
+                Task { self.hubUpdate = try? await self.api?.hubUpdate() }
+                if plan.refetch {
+                    Task { await self.personas.refresh(self.api) }
+                    LarkSync.shared.reconnected()
+                    InboxStore.shared.reload()
+                    TodoStore.shared.reloadAutomatically() // a reconnect is not the owner's read
+                    TasksStore.shared.reconnected()
+                    SavedPromptStore.shared.reload()
+                }
+            }
+            if plan.refetch { AgentSync.shared.schedule() }
+            self.refreshHeldSessionDetails(group)
+        }
+
+        if let interactionsDone {
+            let connectGen = link.live.generation
+            Task { @MainActor [weak self, weak link] in
+                await withTaskGroup(of: Void.self) { race in
+                    race.addTask { await interactionsDone.value }
+                    race.addTask { try? await Task.sleep(for: .milliseconds(1500)) }
+                    _ = await race.next()
+                    race.cancelAll()
+                }
+                guard let self, let link, self.link(group) === link, link.live.generation == connectGen else { return }
+                runSecondaryRefreshes()
+            }
+        } else {
+            runSecondaryRefreshes()
         }
     }
 

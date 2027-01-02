@@ -72,6 +72,7 @@ final class ConnectionStatus {
     @ObservationIgnored var onPathChange: (() -> Void)?
     @ObservationIgnored private(set) var routeTransport: HubRoute.Transport = .other
     @ObservationIgnored private(set) var pathGeneration = 0
+    @ObservationIgnored private var initialPathWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     /// The last path a change was taken from: an update with the same one is not a change (#41143).
     @ObservationIgnored private var lastPath: PathSignature?
     @ObservationIgnored private let monitor = NWPathMonitor()
@@ -252,16 +253,55 @@ final class ConnectionStatus {
         for live in lives() { live.probe() }
     }
 
+    /// Waits briefly on cold start for `NWPathMonitor` to deliver its initial path so multi-address route selection
+    /// reads the real transport (Wi-Fi / cellular) and records its result on the same `pathGeneration`.
+    func waitForInitialPath(timeout: Duration = .milliseconds(80)) async {
+        guard pathGeneration == 0, !Task.isCancelled else { return }
+        let id = UUID()
+        let timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.initialPathWaiters.removeValue(forKey: id)?.resume()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                if pathGeneration > 0 || Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                initialPathWaiters[id] = continuation
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.initialPathWaiters.removeValue(forKey: id)?.resume()
+            }
+        }
+        timeoutTask.cancel()
+    }
+
+    private func resumeInitialPathWaiters() {
+        guard !initialPathWaiters.isEmpty else { return }
+        let waiters = initialPathWaiters
+        initialPathWaiters.removeAll()
+        for continuation in waiters.values { continuation.resume() }
+    }
+
     private func pathChanged(_ up: Bool, transport: HubRoute.Transport) {
         #if DEBUG
-        if offline { return }
+        if offline {
+            resumeInitialPathWaiters()
+            return
+        }
         #endif
         let was = networkUp
         routeTransport = transport
         pathGeneration += 1
         networkUp = up
+        resumeInitialPathWaiters()
+        if up && pathGeneration > 1 {
+            HubHTTPPool.shared.reset()
+        }
         for live in lives() {
-            if up && (!was || (live.route != nil && live.state == .connecting && pathGeneration > 1)) {
+            if up && (!was || (pathGeneration > 1 && live.state != .connected && live.state != .idle)) {
                 live.reconnectNow() // the backoff may be at 20 s: Telegram reconnects the moment the network is back
             } else if up {
                 // Another interface (e.g. Wi-Fi ↔ cellular): a socket on the old path can go silently dead, so replace

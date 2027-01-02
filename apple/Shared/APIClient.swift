@@ -1,4 +1,5 @@
 import Foundation
+import os
 import PersonaClientInfo
 import PersonaWire
 
@@ -258,6 +259,42 @@ extension Set where Element == String {
     /// A hub feature of the extension system under its new name or the one hubs from before #1844 say: "ui_slots" is
     /// extension_ui_slots or plugin_ui_slots, "manager" extension_manager or plugin_manager.
     nonisolated func hasExtensionFeature(_ name: String) -> Bool { contains("extension_" + name) || contains("plugin_" + name) }
+}
+
+/// Managed `URLSession` pool for live hub REST traffic. Compared to `URLSession.shared`, it raises the per-host
+/// HTTP/1.1 connection limit so reconnect bursts do not head-of-line block critical catch-up requests, disables
+/// indefinite connectivity waits, and supports rotation across network switches and background resumes so stale pooled
+/// TCP connections are never reused.
+nonisolated final class HubHTTPPool: Sendable {
+    static let shared = HubHTTPPool()
+    private let lock = OSAllocatedUnfairLock<URLSession?>(initialState: nil)
+
+    var session: URLSession {
+        lock.withLock { current in
+            if let current { return current }
+            let created = Self.makeSession()
+            current = created
+            return created
+        }
+    }
+
+    /// Replaces the shared REST session with a fresh pool and finishes/invalidates the previous one so in-flight
+    /// requests can complete while new requests never reuse dead sockets from a previous network path.
+    func reset() {
+        let previous = lock.withLock { current -> URLSession? in
+            let old = current
+            current = Self.makeSession()
+            return old
+        }
+        previous?.finishTasksAndInvalidate()
+    }
+
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.default
+        config.httpMaximumConnectionsPerHost = 12
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }
 }
 
 /// REST client for the hub. All endpoints return JSON objects; errors are `{"error": "..."}`.

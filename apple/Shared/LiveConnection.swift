@@ -748,9 +748,23 @@ final class LiveConnection {
     @ObservationIgnored private var tries = 0
     /// The heartbeat gave up on a quiet socket: our own close, not the hub's 1001.
     @ObservationIgnored private var closedQuiet = false
-    /// Each WebSocket attempt owns a dedicated ephemeral `URLSession` so Wi-Fi↔cellular transitions never inherit
-    /// stale connection-pool state from a shared session; invalidated as soon as the socket closes or is replaced.
-    @ObservationIgnored private nonisolated let activeSession = OSAllocatedUnfairLock<URLSession?>(initialState: nil)
+    /// One WebSocket dial attempt and its dedicated ephemeral `URLSession`.
+    private struct SocketAttempt {
+        let task: URLSessionWebSocketTask
+        let session: URLSession
+        let callbacks: LiveSocketCallbacks
+    }
+
+    /// Every ephemeral `URLSession` currently owned by this connection (primary, hedged, or standby probe replacement)
+    /// so `deinit` and teardowns invalidate all of them without leaking delegates.
+    @ObservationIgnored private nonisolated let ownedSessions = OSAllocatedUnfairLock<[URLSession]>(initialState: [])
+    @ObservationIgnored private var primaryAttempt: SocketAttempt?
+    @ObservationIgnored private var hedgeAttempt: SocketAttempt?
+    @ObservationIgnored private var hedgeScheduleTask: Task<Void, Never>?
+    @ObservationIgnored private var handshakeWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var probeReplacement: SocketAttempt?
+    @ObservationIgnored private var consecutiveFailures = 0
     /// When the hub last answered (any message or a pong): a socket that went quiet on a network change can sit
     /// "connected" forever, and the chat would silently stop updating.
     @ObservationIgnored private var lastHeard = Date.distantPast
@@ -760,6 +774,20 @@ final class LiveConnection {
     static let slowPingEvery: Duration = .seconds(5)
     /// Fast silent-socket timeout used after a network path change or brief background return.
     static let probeReplaceAfter: Duration = .milliseconds(2500)
+    /// How long a foreground probe waits before starting a racing replacement socket while keeping the existing one open.
+    static let defaultProbeHedgeAfter: Duration = .milliseconds(800)
+    /// Handshake + initial `hello` budget on fresh foreground attempts before failing fast and retrying.
+    static let defaultFastHandshakeTimeout: Duration = .seconds(8)
+    /// Handshake + initial `hello` budget once automatic reconnect backoff is underway.
+    static let defaultHandshakeTimeout: Duration = .seconds(15)
+    /// How long an initial dial waits without `hello` before launching a second racing ephemeral socket.
+    static let defaultHedgeDelay: Duration = .milliseconds(1800)
+    /// Foreground resume replaces an existing `.connecting` attempt once it has hung at least this long.
+    static let staleConnectingAge: TimeInterval = 2.0
+    @ObservationIgnored var fastHandshakeTimeout: Duration = LiveConnection.defaultFastHandshakeTimeout
+    @ObservationIgnored var handshakeTimeout: Duration = LiveConnection.defaultHandshakeTimeout
+    @ObservationIgnored var hedgeDelay: Duration = LiveConnection.defaultHedgeDelay
+    @ObservationIgnored var probeHedgeAfter: Duration = LiveConnection.defaultProbeHedgeAfter
     @ObservationIgnored private var lastPong = Date.distantPast
     /// The app is in the background: nothing opens the socket (a reconnect after a failure, the network coming back, a
     /// refresh finishing) but `wake()`, for a silent push. iOS suspends an app with its socket open, and the hub takes
@@ -768,23 +796,62 @@ final class LiveConnection {
     @ObservationIgnored var suspended = false
 
     deinit {
-        activeSession.withLock { session in
-            let current = session
-            session = nil
+        let sessions = ownedSessions.withLock { list -> [URLSession] in
+            let current = list
+            list.removeAll()
             return current
-        }?.invalidateAndCancel()
+        }
+        for session in sessions { session.invalidateAndCancel() }
     }
 
-    private func replaceSession(with next: URLSession? = nil, cancelExisting: Bool) {
-        let previous = activeSession.withLock { session -> URLSession? in
-            let old = session
-            session = next
-            return old
+    private func registerSession(_ session: URLSession) {
+        ownedSessions.withLock { $0.append(session) }
+    }
+
+    private func retireSession(_ session: URLSession, cancel: Bool) {
+        ownedSessions.withLock { list in
+            list.removeAll { $0 === session }
         }
-        if cancelExisting {
-            previous?.invalidateAndCancel()
+        if cancel {
+            session.invalidateAndCancel()
         } else {
-            previous?.finishTasksAndInvalidate()
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    private func cancelHandshakes(cancelSessions: Bool) {
+        handshakeWatchdogTask?.cancel()
+        handshakeWatchdogTask = nil
+        cancelHedge()
+        cancelProbeRace()
+        if let primary = primaryAttempt {
+            primaryAttempt = nil
+            if cancelSessions { primary.task.cancel(with: .goingAway, reason: nil) }
+            retireSession(primary.session, cancel: cancelSessions)
+        }
+    }
+
+    private func cancelHedge() {
+        hedgeScheduleTask?.cancel()
+        hedgeScheduleTask = nil
+        if let hedge = hedgeAttempt {
+            hedgeAttempt = nil
+            hedge.task.cancel(with: .goingAway, reason: nil)
+            retireSession(hedge.session, cancel: true)
+        }
+    }
+
+    private func cancelProbeRace() {
+        probeTask?.cancel()
+        probeTask = nil
+        cancelProbeReplacement()
+    }
+
+    private func cancelProbeReplacement() {
+        if let standby = probeReplacement {
+            probeReplacement = nil
+            standby.task.cancel(with: .goingAway, reason: nil)
+            retireSession(standby.session, cancel: true)
         }
     }
 
@@ -800,6 +867,7 @@ final class LiveConnection {
         }
         self.config = config
         backoff.reset()
+        consecutiveFailures = 0
         rejected = false
         accessBlocked = nil
         open()
@@ -816,6 +884,7 @@ final class LiveConnection {
         rejected = false
         if state == .idle { return true } // closed on purpose (the background): it opens with the new one later
         backoff.reset()
+        consecutiveFailures = 0
         open()
         return true
     }
@@ -823,10 +892,11 @@ final class LiveConnection {
     func disconnect() {
         trust(.untrusted)
         generation += 1
+        consecutiveFailures = 0
         cancelRoute()
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
-        replaceSession(cancelExisting: true)
+        cancelHandshakes(cancelSessions: true)
         local?.close()
         local = nil
         endDrop()
@@ -841,11 +911,23 @@ final class LiveConnection {
         ensureConnected()
     }
 
-    /// Reconnect now if the socket is down (e.g. app came to foreground).
+    /// Reconnect now if the socket is down (e.g. app came to foreground). When `replacingStaleAfter` is set, also
+    /// replaces a `.connecting` attempt that has already been hanging for at least that duration.
     /// Halts automatic reconnect while the hub has rejected this client as incompatible.
-    func ensureConnected() {
+    func ensureConnected(replacingStaleAfter: TimeInterval? = nil) {
         guard config != nil, incompatible == .ok else { return }
-        if state != .connected && state != .connecting { backoff.reset(); open() }
+        if state == .connecting, let staleAfter = replacingStaleAfter,
+           Date.now.timeIntervalSince(attemptBegan) >= staleAfter {
+            backoff.reset()
+            consecutiveFailures = 0
+            open(replacing: .stalled)
+            return
+        }
+        if state != .connected && state != .connecting {
+            backoff.reset()
+            consecutiveFailures = 0
+            open()
+        }
     }
 
     /// The network came back or the user asked: try right away instead of after the backoff (up to 20 s), and also
@@ -859,6 +941,7 @@ final class LiveConnection {
             clearIncompatibility()
         }
         backoff.reset()
+        consecutiveFailures = 0
         if state != .connected || stalled { open(replacing: .stalled) }
     }
 
@@ -867,6 +950,7 @@ final class LiveConnection {
     func reroute() {
         guard config != nil, route != nil, !suspended, incompatible == .ok else { return }
         backoff.reset()
+        consecutiveFailures = 0
         open(replacing: .route)
     }
 
@@ -876,10 +960,11 @@ final class LiveConnection {
         guard compat != .ok else { return }
         recordIncompatibility(compat, message: message)
         generation += 1
+        consecutiveFailures = 0
         cancelRoute()
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
-        replaceSession(cancelExisting: true)
+        cancelHandshakes(cancelSessions: true)
         local?.close()
         local = nil
         trust(.untrusted)
@@ -974,7 +1059,7 @@ final class LiveConnection {
         let gen = generation
         task?.cancel(with: .goingAway, reason: nil)
         task = nil
-        replaceSession(cancelExisting: true)
+        cancelHandshakes(cancelSessions: true)
         local?.close()
         local = nil
         if config.isDemo {
@@ -1033,15 +1118,21 @@ final class LiveConnection {
         config = current
     }
 
-    private nonisolated static func ephemeralSocketConfiguration() -> URLSessionConfiguration {
+    private nonisolated static func timeoutSeconds(_ duration: Duration) -> TimeInterval {
+        let c = duration.components
+        return max(0.05, Double(c.seconds) + Double(c.attoseconds) / 1e18)
+    }
+
+    private nonisolated static func ephemeralSocketConfiguration(timeout: TimeInterval = 15) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
+        configuration.timeoutIntervalForRequest = timeout
         return configuration
     }
 
-    private func openSocket(_ given: ServerConfig, _ gen: Int) {
+    private func buildSocketRequest(for given: ServerConfig, timeout: TimeInterval) -> (config: ServerConfig, request: URLRequest) {
         let config = credential?(given) ?? given
         if config != given { self.config = config }
         let wsQuery = Self.queryItems(cursor, sessionList: usesSessionList, extensionStream: usesExtensionUIStream, sessionLive: true,
@@ -1052,8 +1143,18 @@ final class LiveConnection {
         config.authorize(&req)
         req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
         RequestClientMetadata.current.apply(to: &req)
-        req.timeoutInterval = 15
-        resumed = false // until this socket's hello says so
+        req.timeoutInterval = timeout
+        return (config, req)
+    }
+
+    private func makeSocketAttempt(
+        for given: ServerConfig,
+        timeout: Duration,
+        onOpen: @escaping @MainActor (URLSessionWebSocketTask, LiveSocketCallbacks) -> Void,
+        onFailure: @escaping @MainActor (URLSessionWebSocketTask, Error, URLResponse?, URLSessionWebSocketTask.CloseCode, String?) -> Void
+    ) -> SocketAttempt {
+        let seconds = Self.timeoutSeconds(timeout)
+        let (config, req) = buildSocketRequest(for: given, timeout: seconds)
         let callbacks = LiveSocketCallbacks()
         let delegate: URLSessionDelegate
         if let pinSet = config.spkiPinSet, CloudflareAccess.sameOrigin(req.url, config.url) {
@@ -1061,33 +1162,130 @@ final class LiveConnection {
         } else {
             delegate = LiveSocketDelegate(policy: config.spkiPin == nil ? .cloudflareAccess : .sameOrigin, callbacks: callbacks)
         }
-        let socketSession = URLSession(configuration: Self.ephemeralSocketConfiguration(), delegate: delegate, delegateQueue: nil)
-        replaceSession(with: socketSession, cancelExisting: true)
+        let socketSession = URLSession(configuration: Self.ephemeralSocketConfiguration(timeout: seconds), delegate: delegate, delegateQueue: nil)
+        registerSession(socketSession)
         #if DEBUG
         onSocketSessionCreatedForTests?(socketSession)
         #endif
         let t = socketSession.webSocketTask(with: req)
         t.maximumMessageSize = 64 << 20
         callbacks.bind(
-            onOpen: { [weak self, weak t] in
+            onOpen: { [weak t] in
                 Task { @MainActor in
-                    guard let self, let t, gen == self.generation, self.task === t else { return }
-                    self.receive(t, gen, callbacks: callbacks)
-                    self.heartbeat(t, gen)
+                    guard let t else { return }
+                    onOpen(t, callbacks)
                 }
             },
-            onFailure: { [weak self] error, response, closeCode, closeReason in
+            onFailure: { [weak t] error, response, closeCode, closeReason in
                 Task { @MainActor in
-                    guard let self, gen == self.generation else { return }
-                    self.handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+                    guard let t else { return }
+                    onFailure(t, error, response, closeCode, closeReason)
                 }
             }
         )
-        task = t
+        t.resume()
+        return SocketAttempt(task: t, session: socketSession, callbacks: callbacks)
+    }
+
+    private func startHandshakeWatchdog(gen: Int, timeout: Duration) {
+        handshakeWatchdogTask?.cancel()
+        handshakeWatchdogTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, gen == self.generation, self.state == .connecting else { return }
+            self.cancelHedge()
+            guard let primary = self.primaryAttempt else {
+                self.handleSocketFailure(URLError(.timedOut), gen: gen, response: nil, closeCode: .invalid, closeReason: nil)
+                return
+            }
+            primary.task.cancel(with: .goingAway, reason: nil)
+            primary.callbacks.reportFailure(URLError(.timedOut), response: primary.task.response, closeCode: .invalid, closeReason: nil)
+        }
+    }
+
+    private func isAuthoritativeFailure(response: URLResponse?, closeCode: URLSessionWebSocketTask.CloseCode) -> Bool {
+        (response as? HTTPURLResponse)?.statusCode == 401
+            || CloudflareAccess.blocked(response)
+            || closeCode == .policyViolation
+    }
+
+    private func handleAttemptFailure(
+        _ sourceTask: URLSessionWebSocketTask,
+        error: Error,
+        gen: Int,
+        response: URLResponse?,
+        closeCode: URLSessionWebSocketTask.CloseCode,
+        closeReason: String?
+    ) {
+        guard gen == generation else { return }
+        if isAuthoritativeFailure(response: response, closeCode: closeCode) {
+            handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+            return
+        }
+        if hedgeAttempt?.task === sourceTask {
+            // Secondary hedged dial failed while primary is still active; let primary finish or time out.
+            cancelHedge()
+            return
+        }
+        if primaryAttempt?.task === sourceTask, let hedge = hedgeAttempt {
+            // Primary failed while a hedged attempt is already in flight: seamlessly promote the hedge.
+            let deadPrimary = primaryAttempt
+            primaryAttempt = hedge
+            hedgeAttempt = nil
+            task = hedge.task
+            if let deadPrimary { retireSession(deadPrimary.session, cancel: false) }
+            return
+        }
+        guard primaryAttempt?.task === sourceTask || primaryAttempt == nil else { return }
+        handleSocketFailure(error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+    }
+
+    private func openSocket(_ given: ServerConfig, _ gen: Int) {
+        resumed = false // until this socket's hello says so
+        cancelHandshakes(cancelSessions: true)
+        let timeout = consecutiveFailures < 2 ? fastHandshakeTimeout : handshakeTimeout
+        let attempt = makeSocketAttempt(
+            for: given,
+            timeout: timeout,
+            onOpen: { [weak self] t, callbacks in
+                guard let self, gen == self.generation, self.primaryAttempt?.task === t else { return }
+                self.receive(t, gen, callbacks: callbacks)
+            },
+            onFailure: { [weak self] t, error, response, closeCode, closeReason in
+                self?.handleAttemptFailure(t, error: error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+            }
+        )
+        primaryAttempt = attempt
+        task = attempt.task
         state = .connecting
         stalled = false
         nextTry = nil
-        t.resume()
+        startHandshakeWatchdog(gen: gen, timeout: timeout)
+        if hedgeDelay > .zero, !rejected, incompatible == .ok {
+            let delay = hedgeDelay
+            hedgeScheduleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled, gen == self.generation, self.state == .connecting,
+                      !self.suspended, self.incompatible == .ok, self.hedgeAttempt == nil,
+                      let currentConfig = self.config, !currentConfig.isDemo else { return }
+                self.startHedgeSocket(currentConfig, gen: gen, timeout: timeout)
+            }
+        }
+    }
+
+    private func startHedgeSocket(_ given: ServerConfig, gen: Int, timeout: Duration) {
+        let hedge = makeSocketAttempt(
+            for: given,
+            timeout: timeout,
+            onOpen: { [weak self] t, callbacks in
+                guard let self, gen == self.generation,
+                      self.hedgeAttempt?.task === t || self.primaryAttempt?.task === t else { return }
+                self.receive(t, gen, callbacks: callbacks)
+            },
+            onFailure: { [weak self] t, error, response, closeCode, closeReason in
+                self?.handleAttemptFailure(t, error: error, gen: gen, response: response, closeCode: closeCode, closeReason: closeReason)
+            }
+        )
+        hedgeAttempt = hedge
     }
 
     /// Opens a short-lived authenticated WebSocket to read the first `hello` frame and closes it right away.
@@ -1190,7 +1388,8 @@ final class LiveConnection {
 
     /// One ping: its pong refreshes `lastHeard` and the round trip, and decides `stalled`. A transport error on
     /// `sendPing` closes the dead socket immediately instead of waiting out `deadAfter`. When `replaceAfter` is set,
-    /// silence past that bound replaces the socket right away.
+    /// starts a standby replacement socket mid-way through the window (keeping the current socket open if pong arrives
+    /// first) and promotes or replaces promptly when the window expires.
     private func ping(_ t: URLSessionWebSocketTask, _ gen: Int, replaceAfter: Duration? = nil) {
         let sent = Date.now
         t.sendPing { [weak self, weak t] error in
@@ -1207,14 +1406,35 @@ final class LiveConnection {
                 self.lastPong = .now
                 self.rtt = rtt
                 self.stalled = rtt > Self.slowAfter
+                self.cancelProbeRace()
             }
         }
         if let replaceAfter {
-            Task { @MainActor [weak self, weak t] in
-                try? await Task.sleep(for: replaceAfter)
-                guard let self, let t, gen == self.generation, self.state == .connected,
+            cancelProbeRace()
+            let canRaceStandby = route == nil && config?.isDemo != true && !suspended && incompatible == .ok && !rejected
+            probeTask = Task { @MainActor [weak self, weak t] in
+                if canRaceStandby, let self, self.probeHedgeAfter > .zero {
+                    let half = replaceAfter / 2
+                    let hedgeWait = self.probeHedgeAfter < half ? self.probeHedgeAfter : half
+                    try? await Task.sleep(for: hedgeWait)
+                    guard !Task.isCancelled, let t, gen == self.generation, self.state == .connected,
+                          self.task === t, self.lastHeard < sent else { return }
+                    if let currentConfig = self.config, !currentConfig.isDemo, !self.suspended {
+                        self.startProbeReplacement(currentConfig, probeGen: gen, sent: sent)
+                    }
+                    let remaining = replaceAfter - hedgeWait
+                    if remaining > .zero { try? await Task.sleep(for: remaining) }
+                } else {
+                    try? await Task.sleep(for: replaceAfter)
+                }
+                guard let self, !Task.isCancelled, let t, gen == self.generation, self.state == .connected,
                       self.task === t, self.lastHeard < sent else { return }
-                self.open(replacing: .stalled)
+                if let standby = self.probeReplacement {
+                    // Promote the already-in-flight standby socket into `.connecting` instead of discarding its handshake.
+                    self.promoteProbeReplacementToConnecting(standby)
+                } else {
+                    self.open(replacing: .stalled)
+                }
             }
         } else {
             Task { @MainActor [weak self] in
@@ -1222,6 +1442,110 @@ final class LiveConnection {
                 guard let self, gen == self.generation, self.state == .connected,
                       self.lastPong < sent, self.lastHeard < sent else { return }
                 self.stalled = true
+            }
+        }
+    }
+
+    private func startProbeReplacement(_ given: ServerConfig, probeGen: Int, sent: Date) {
+        cancelProbeReplacement()
+        let timeout = fastHandshakeTimeout
+        let standby = makeSocketAttempt(
+            for: given,
+            timeout: timeout,
+            onOpen: { [weak self] standbyTask, standbyCallbacks in
+                guard let self else { return }
+                if self.probeReplacement?.task === standbyTask, probeGen == self.generation, self.state == .connected {
+                    self.receiveStandby(standbyTask, probeGen: probeGen, sent: sent, callbacks: standbyCallbacks)
+                } else if self.primaryAttempt?.task === standbyTask {
+                    self.receive(standbyTask, self.generation, callbacks: standbyCallbacks)
+                }
+            },
+            onFailure: { [weak self] standbyTask, error, response, closeCode, closeReason in
+                guard let self else { return }
+                if self.primaryAttempt?.task === standbyTask {
+                    self.handleAttemptFailure(standbyTask, error: error, gen: self.generation, response: response, closeCode: closeCode, closeReason: closeReason)
+                } else if self.probeReplacement?.task === standbyTask {
+                    self.cancelProbeReplacement()
+                }
+            }
+        )
+        probeReplacement = standby
+    }
+
+    private func promoteProbeReplacementToConnecting(_ standby: SocketAttempt) {
+        probeTask?.cancel()
+        probeTask = nil
+        probeReplacement = nil
+        if state == .connected, drop == nil, switching == nil { switching = LinkSwitch(at: .now, reason: .stalled) }
+        trust(.untrusted)
+        generation += 1
+        attemptBegan = Date()
+        let newGen = generation
+        if let old = primaryAttempt {
+            primaryAttempt = nil
+            old.task.cancel(with: .goingAway, reason: nil)
+            retireSession(old.session, cancel: true)
+        } else {
+            task?.cancel(with: .goingAway, reason: nil)
+        }
+        primaryAttempt = standby
+        task = standby.task
+        resumed = false
+        state = .connecting
+        stalled = false
+        nextTry = nil
+        startHandshakeWatchdog(gen: newGen, timeout: fastHandshakeTimeout)
+    }
+
+    private func receiveStandby(_ t: URLSessionWebSocketTask, probeGen: Int, sent: Date, callbacks: LiveSocketCallbacks) {
+        let prepare = prepareEvent
+        let readsUnhandledTopics = onUnhandledTopic != nil
+        t.receive { [weak self, prepare] result in
+            let data: Data? = switch result {
+            case .success(.string(let s)): s.data(using: .utf8)
+            case .success(.data(let d)): d
+            default: nil
+            }
+            let meta = data.map { Self.frameMeta(for: $0) } ?? FrameMeta()
+            let isDeviceRelay = Self.deviceRelayFrameTypes.contains(meta.type)
+            let event = isDeviceRelay ? nil : data.flatMap(ServerEvent.decode)
+            let admissionError = data.flatMap(ServerEvent.decodeAdmissionError)
+            let topic = event == nil && !isDeviceRelay && readsUnhandledTopics && meta.type.isEmpty ? data.map(FrameMeta.decode)?.type : meta.type
+            if let data { DevProbe.frame(type: meta.type, bytes: data.count) }
+            if let event { prepare?(event) }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.primaryAttempt?.task === t {
+                    // Already promoted into `.connecting` when `replaceAfter` elapsed.
+                    let activeGen = self.generation
+                    switch result {
+                    case .success:
+                        self.handleFrame(data: data, event: event, admissionError: admissionError, meta: meta, topic: topic, sourceTask: t)
+                        if activeGen == self.generation, self.task === t {
+                            self.receive(t, activeGen, callbacks: callbacks)
+                        }
+                    case .failure(let err):
+                        callbacks.reportFailure(err, task: t)
+                    }
+                    return
+                }
+                guard let standby = self.probeReplacement, standby.task === t,
+                      probeGen == self.generation, self.state == .connected, self.lastHeard < sent else {
+                    if self.probeReplacement?.task === t { self.cancelProbeReplacement() }
+                    return
+                }
+                switch result {
+                case .success:
+                    // Standby socket received a frame before the old silent socket answered: promote cleanly.
+                    self.promoteProbeReplacementToConnecting(standby)
+                    let activeGen = self.generation
+                    self.handleFrame(data: data, event: event, admissionError: admissionError, meta: meta, topic: topic, sourceTask: t)
+                    if activeGen == self.generation, self.task === t {
+                        self.receive(t, activeGen, callbacks: callbacks)
+                    }
+                case .failure(let err):
+                    callbacks.reportFailure(err, task: t)
+                }
             }
         }
     }
@@ -1267,8 +1591,10 @@ final class LiveConnection {
                 guard let self, gen == self.generation else { return }
                 switch result {
                 case .success:
-                    self.handleFrame(data: data, event: event, admissionError: admissionError, meta: meta, topic: topic)
-                    self.receive(t, gen, callbacks: callbacks)
+                    self.handleFrame(data: data, event: event, admissionError: admissionError, meta: meta, topic: topic, sourceTask: t)
+                    if gen == self.generation, self.task === t {
+                        self.receive(t, gen, callbacks: callbacks)
+                    }
                 case .failure(let err):
                     callbacks.reportFailure(err, task: t)
                 }
@@ -1277,8 +1603,32 @@ final class LiveConnection {
     }
 
     private func handleFrame(data: Data?, event: ServerEvent?, admissionError: (compat: HubCompat, message: String?)?,
-                             meta: FrameMeta, topic: String?) {
+                             meta: FrameMeta, topic: String?, sourceTask: URLSessionWebSocketTask? = nil) {
+        if let sourceTask {
+            if hedgeAttempt?.task === sourceTask {
+                // Hedged dial won the race: promote it and cancel the slower primary dial.
+                let winner = hedgeAttempt
+                hedgeAttempt = nil
+                hedgeScheduleTask?.cancel()
+                hedgeScheduleTask = nil
+                if let loser = primaryAttempt {
+                    primaryAttempt = nil
+                    loser.task.cancel(with: .goingAway, reason: nil)
+                    retireSession(loser.session, cancel: true)
+                }
+                primaryAttempt = winner
+                task = sourceTask
+            } else if primaryAttempt?.task === sourceTask {
+                cancelHedge()
+            } else if task != nil && task !== sourceTask {
+                // Late frame from a superseded socket attempt.
+                return
+            }
+        }
         lastHeard = .now
+        cancelProbeRace()
+        handshakeWatchdogTask?.cancel()
+        handshakeWatchdogTask = nil
         if let admissionError {
             recordIncompatibility(admissionError.compat, message: admissionError.message)
             return
@@ -1304,11 +1654,13 @@ final class LiveConnection {
             if compat == .ok { clearIncompatibility() }
         }
         if first {
+            consecutiveFailures = 0
             if config?.isDemo != true {
                 DevProbe.socket(.connected)
                 if let on = config { onAttempt?(on, .answers, attemptBegan) }
             }
             state = .connected
+            if let activeTask = task { heartbeat(activeTask, generation) }
             sayHello()
             backoff.reset()
             rejected = false
@@ -1330,7 +1682,8 @@ final class LiveConnection {
                              fallbackMessage: String? = nil) {
         guard gen == generation else { return }
         task = nil
-        replaceSession(cancelExisting: false)
+        cancelHandshakes(cancelSessions: false)
+        consecutiveFailures += 1
         if config?.isDemo != true { DevProbe.socket(.dropped) }
         let attempt = state != .connected // not a drop: this attempt never connected
         trust(.untrusted)

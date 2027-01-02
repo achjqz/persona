@@ -81,6 +81,218 @@ struct LiveReconnectOptimizationTests {
         #expect(live.generation == initialGen + 1)
     }
 
+    @Test func hedgedHandshakeWinsWhenFirstDialStallsWithoutHello() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 1 // 1st connection completes WS upgrade but stalls without sending hello
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.hedgeDelay = .milliseconds(150)
+        live.fastHandshakeTimeout = .seconds(5)
+        var sessions: [URLSession] = []
+        live.onSocketSessionCreatedForTests = { sessions.append($0) }
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        let started = ContinuousClock.now
+        live.connect(config)
+        try await waitUntil { live.state == .connected }
+        let elapsed = started.duration(to: .now)
+
+        #expect(sessions.count == 2)
+        #expect(elapsed < .seconds(3))
+    }
+
+    @Test func handshakeWatchdogTimesOutWhenServerNeverSendsHello() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 10 // HTTP 101 succeeds, but server never sends hello
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.hedgeDelay = .zero
+        live.fastHandshakeTimeout = .milliseconds(250)
+        var attempts: [(ServerConfig, HubOutcome)] = []
+        live.onAttempt = { cfg, outcome, _ in attempts.append((cfg, outcome)) }
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        try await waitUntil {
+            if case .failed = live.state { return true }
+            return false
+        }
+
+        #expect(attempts.count == 1)
+        #expect(live.nextTry != nil)
+    }
+
+    @Test func probeRacePromotesStandbyBeforeReplaceAfterExpires() async throws {
+        let server = try LoopbackWebSocketServer()
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.probeHedgeAfter = .milliseconds(120)
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        try await waitUntil { live.state == .connected }
+
+        let initialGen = live.generation
+        server.answerPings = false
+        let started = ContinuousClock.now
+        // Long replaceAfter window: standby replacement should win the race long before 3 s elapses.
+        live.probe(replaceAfter: .seconds(3))
+        try await waitUntil { live.generation == initialGen + 1 && live.state == .connected }
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test func ensureConnectedReplacesStaleConnectingAttempt() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 1
+        defer { server.stop() }
+
+        let live = LiveConnection()
+        live.hedgeDelay = .zero
+        live.fastHandshakeTimeout = .seconds(5)
+        defer { live.disconnect() }
+
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        try await waitUntil { live.state == .connecting && server.acceptedCount == 1 }
+        let firstGen = live.generation
+        try await Task.sleep(for: .milliseconds(180))
+
+        // Without stale replacement, ensureConnected leaves the hung attempt alone.
+        live.ensureConnected()
+        #expect(live.generation == firstGen)
+
+        // With replacingStaleAfter, foreground resume replaces the hung attempt and connects on the 2nd dial.
+        live.ensureConnected(replacingStaleAfter: 0.1)
+        try await waitUntil { live.state == .connected }
+        #expect(live.generation == firstGen + 1)
+    }
+
+    @Test func pathChangedReconnectsSingleAddressConnectingAndFailedAndRotatesHTTPPool() async throws {
+        let server = try LoopbackWebSocketServer()
+        server.suppressHelloCount = 1
+        defer { server.stop() }
+
+        let status = ConnectionStatus()
+        let live = LiveConnection()
+        live.hedgeDelay = .zero
+        live.fastHandshakeTimeout = .seconds(5)
+        defer { live.disconnect() }
+        status.lives = { [live] }
+
+        // Deliver initial Wi-Fi path (`pathGeneration == 1`).
+        let wifi = PathSignature(status: "satisfied", interfaces: ["wifi:en0"], gateways: ["192.0.2.1"],
+                                 ipv4: true, ipv6: false, dns: true, expensive: false, constrained: false)
+        status.received(wifi, link: .init(up: true, transport: .wifi, expensive: false, constrained: false), up: true, transport: .wifi)
+
+        // Single-address (`live.route == nil`) dial hung in `.connecting` on old Wi-Fi path.
+        let config = ServerConfig(url: URL(string: "http://127.0.0.1:\(server.port)")!, token: "t")
+        live.connect(config)
+        try await waitUntil { live.state == .connecting && server.acceptedCount == 1 }
+        let genBeforeSwitch = live.generation
+        let sessionBeforeSwitch = HubHTTPPool.shared.session
+
+        // Direct Wi-Fi → cellular path switch (`was == true && up == true`): must replace single-address `.connecting`
+        // AND rotate the shared HTTP session pool immediately.
+        let cellular = PathSignature(status: "satisfied", interfaces: ["cellular:pdp_ip0"], gateways: ["198.51.100.1"],
+                                     ipv4: true, ipv6: true, dns: true, expensive: true, constrained: false)
+        status.received(cellular, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
+
+        #expect(live.generation > genBeforeSwitch)
+        #expect(HubHTTPPool.shared.session !== sessionBeforeSwitch)
+        try await waitUntil { live.state == .connected }
+
+        // Now force `.failed` (in backoff) and switch paths again: must skip backoff and reconnect immediately.
+        live.handleSocketFailure(URLError(.timedOut), gen: live.generation, response: nil, closeCode: .invalid, closeReason: nil)
+        guard case .failed = live.state else {
+            Issue.record("expected .failed state")
+            return
+        }
+        let genInBackoff = live.generation
+        let vpn = PathSignature(status: "satisfied", interfaces: ["cellular:pdp_ip0", "other:utun4"], gateways: ["198.51.100.1"],
+                                ipv4: true, ipv6: true, dns: true, expensive: true, constrained: false)
+        status.received(vpn, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
+        #expect(live.generation > genInBackoff)
+        try await waitUntil { live.state == .connected }
+    }
+
+    @Test func waitForInitialPathResumesOnceMonitorDeliversFirstPath() async {
+        let status = ConnectionStatus()
+        // Wait only when `pathGeneration == 0`; if NWPathMonitor already delivered on simulator, still returns cleanly.
+        if status.pathGeneration == 0 {
+            let waiter = Task { await status.waitForInitialPath(timeout: .seconds(2)) }
+            let sig = PathSignature(status: "satisfied", interfaces: ["cellular:pdp_ip0"], gateways: ["198.51.100.1"],
+                                    ipv4: true, ipv6: false, dns: true, expensive: true, constrained: false)
+            status.received(sig, link: .init(up: true, transport: .cellular, expensive: true, constrained: false), up: true, transport: .cellular)
+            await waiter.value
+            #expect(status.pathGeneration >= 1)
+            #expect(status.routeTransport == .cellular)
+        } else {
+            await status.waitForInitialPath(timeout: .milliseconds(50))
+            #expect(status.pathGeneration >= 1)
+        }
+    }
+
+    @Test func hubHTTPPoolRaisesPerHostLimitAndRotatesSession() {
+        let firstSession = HubHTTPPool.shared.session
+        #expect(firstSession.configuration.httpMaximumConnectionsPerHost == 12)
+        #expect(firstSession.configuration.waitsForConnectivity == false)
+        HubHTTPPool.shared.reset()
+        let secondSession = HubHTTPPool.shared.session
+        #expect(secondSession !== firstSession)
+        #expect(secondSession.configuration.httpMaximumConnectionsPerHost == 12)
+    }
+
+    @Test func didConnectPrioritizesInteractionsAheadOfSecondaryRefreshes() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-catchup-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.catchup.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "catchup-hub",
+            config: ServerConfig(url: URL(string: "https://catchup-hub.invalid")!, token: "t"),
+            group: "",
+            hubID: "catchup-hub"
+        )
+        let recordedPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let fake = FakeHub()
+        fake.on("GET", "/api/v1/interactions") { _ in
+            recordedPaths.withLock { $0.append("/api/v1/interactions") }
+            return Data("[]".utf8)
+        }
+        fake.on("GET", "/api/v1/read-settings") { _ in
+            recordedPaths.withLock { $0.append("/api/v1/read-settings") }
+            return Data(#"{"manual":false,"can_write":true}"#.utf8)
+        }
+        fake.on("GET", "/api/v1/hub/update") { _ in
+            recordedPaths.withLock { $0.append("/api/v1/hub/update") }
+            return Data(#"{"channel":"stable","current_build":1}"#.utf8)
+        }
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry(hubs: [hub])) },
+            hubSelectionDefaults: defaults,
+            deferBootDraftsLoad: true
+        )
+        model.apiForTests = fake.client
+        model.didConnect("")
+        try await waitUntil { !model.connection.catchingUp }
+
+        let paths = recordedPaths.withLock { $0 }
+        #expect(paths.first == "/api/v1/interactions")
+    }
+
     @Test func persistedPreferredRouteLeadsColdStartOrderPerTransport() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "LiveReconnectOptimizationTests-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -1258,12 +1470,21 @@ private nonisolated final class ManualSleepGate: @unchecked Sendable {
 private nonisolated final class LoopbackWebSocketServer: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "test.loopback.ws")
-    private let state = OSAllocatedUnfairLock(initialState: (answerPings: true, connections: [NWConnection]()))
+    private let state = OSAllocatedUnfairLock(initialState: (answerPings: true, suppressHelloCount: 0, connections: [NWConnection]()))
     private(set) var port: UInt16 = 0
 
     var answerPings: Bool {
         get { state.withLock { $0.answerPings } }
         set { state.withLock { $0.answerPings = newValue } }
+    }
+
+    var suppressHelloCount: Int {
+        get { state.withLock { $0.suppressHelloCount } }
+        set { state.withLock { $0.suppressHelloCount = newValue } }
+    }
+
+    var acceptedCount: Int {
+        state.withLock { $0.connections.count }
     }
 
     init() throws {
@@ -1299,10 +1520,17 @@ private nonisolated final class LoopbackWebSocketServer: @unchecked Sendable {
     }
 
     private func accept(_ conn: NWConnection) {
-        state.withLock { $0.connections.append(conn) }
+        let shouldSendHello = state.withLock { s -> Bool in
+            s.connections.append(conn)
+            if s.suppressHelloCount > 0 {
+                s.suppressHelloCount -= 1
+                return false
+            }
+            return true
+        }
         conn.stateUpdateHandler = { [weak self] newState in
             if case .ready = newState {
-                self?.sendHello(on: conn)
+                if shouldSendHello { self?.sendHello(on: conn) }
                 self?.readLoop(on: conn)
             }
         }
