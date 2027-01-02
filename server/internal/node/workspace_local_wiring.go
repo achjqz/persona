@@ -8,13 +8,16 @@ import (
 	"os"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexrewrite"
+
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/scan"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	pathgate "github.com/nwverse/persona/server/internal/node/secgate/paths"
-	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/startflow"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
 	repository "github.com/nwverse/persona/server/internal/repositorywire"
@@ -48,21 +51,19 @@ func (n *Node) localWorkspace() *localws.Service {
 		n.workspacePathGuard(), workspaceSessionObserver{n}, workspaceWorktreeOps{n}).
 		WithWorkDirResolved(wd, err, legTW, legRepos).WithProcessBusy(processCwdsIn).
 		WithSessionStarter(workspaceSessionStarter{n}).
-		WithLaunchEvidence(runtimeLaunchSource{n}, launchRecordSource{n}, codexStopSource{n}, stoppedReason)
+		WithLaunchEvidence(runtimeLaunchSource{n}, launchRecordSource{n}, codexStopSource{n}, startflow.StoppedReason)
 }
 
 type workspacePathGuard struct {
+	agentDirectory
 	pathgate.Guard
 	n *Node
 }
 
 func (n *Node) workspacePathGuard() workspacePathGuard {
-	return workspacePathGuard{Guard: n.pathGuard(), n: n}
+	return workspacePathGuard{agentDirectory: n.agentDirectory(), Guard: n.pathGuard(), n: n}
 }
 func (h workspacePathGuard) SessionScopeAllows(path string) bool { return h.n.sessionScopeAllows(path) }
-func (h workspacePathGuard) GuardAgentDirectory(ctx context.Context, path string) error {
-	return h.n.guardAgentDirectory(ctx, path)
-}
 func (h workspacePathGuard) GuardRepoPath(root, path string) error {
 	return gitopsDeps{n: h.n}.GuardRepoPath(root, path)
 }
@@ -124,24 +125,15 @@ type workspaceSessionStarter struct{ n *Node }
 
 // Keep the complete session.start reply for the caller as raw JSON. Receipt checks need only the session.
 func (h workspaceSessionStarter) StartSession(ctx context.Context, params json.RawMessage) (*proto.Session, json.RawMessage, error) {
-	var p sessionStartParams
+	var p startflow.SessionStartParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return nil, nil, fmt.Errorf("bad params: %w", err)
 	}
-	if b := localws.LaunchFrom(ctx); b != nil && !b.TaskDispatch() && (isDesktopLauncher(p.Launcher) || isCodexAppLauncher(p.Launcher)) {
-		return nil, nil, sessionexec.Refusal("backend_workspace_unsupported", "Desktop launchers are unsupported for non-task backend workspaces.", nil)
-	}
-	ctx, release, err := h.n.prepareSessionStart(ctx, "session.start", &p, params)
+	out, err := h.n.sessionStarts().Start(ctx, "session.start", p, params)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer release()
-	out, err := h.n.startSession(ctx, "session.start", p)
-	if err != nil {
-		return nil, nil, err
-	}
-	reply, _ := out.(map[string]any)
-	session, _ := reply["session"].(*proto.Session)
+	session := nodekit.StartResultSession(out, nil)
 	raw, err := json.Marshal(out)
 	return session, raw, err
 }
@@ -292,7 +284,7 @@ func (s codexStopSource) UnlistedCodex(id string) (bool, string, bool) {
 	if !ok || src.Path() == "" {
 		return ok, "", false
 	}
-	return true, metaOf(src.Home(), src.Path()).cwd, s.n.codexRolloutFresh(src.Path())
+	return true, codexhistory.MetaOf(src.Home(), src.Path()).Cwd, s.n.codexRolloutFresh(src.Path())
 }
 
 func (n *Node) codexRolloutFresh(path string) bool {
@@ -309,8 +301,8 @@ func (s codexStopSource) AppServerActive(id string) bool {
 		return false
 	}
 	src, known := n.codexPool.Source(id)
-	if n.codexBlocked(id) || !known {
-		return n.codexBlocked(id)
+	if n.CodexBlocked(id) || !known {
+		return n.CodexBlocked(id)
 	}
 	return n.codexPool.ServerActive(src)
 }
@@ -325,7 +317,7 @@ func (s codexStopSource) StopProof(ctx context.Context, id string, idleDaemon bo
 			return n.stopBaseClear(ctx, id, inWindow)
 		}
 		return !n.switching().UnderWay(id) && !n.startingSessionHoldAfter(id, stopAt) && !n.withinStartWindowAfter(id, stopAt) &&
-			!n.resumePending(id) && !n.uncertainResumes.Settling(id, time.Now()) && !s.AppServerActive(id)
+			!n.resumePending(id) && !n.sessionLaunch.Resumes().Settling(id, time.Now()) && !s.AppServerActive(id)
 	}
 	observe := func(ctx context.Context, fn func(context.Context) bool) bool {
 		return n.execution().ObserveIdle(ctx, id, fn)
@@ -333,26 +325,20 @@ func (s codexStopSource) StopProof(ctx context.Context, id string, idleDaemon bo
 	records := launchRecordSource{n}
 	return localws.RunStableStopProof(ctx, observe, func() localws.LaunchStateStamp { return records.StateStamp(id) }, clear, records.RefreshForLaunch, func(ctx context.Context) bool {
 		src, ok := n.codexPool.Source(id)
-		if !ok || !rolloutUUID(src.Thread()) || src.Home() == "" || !n.codexPool.MatchesSourceID(id, src) ||
-			n.codexRolloutFresh(src.Path()) || codexAppOriginIn(src, nil) && n.codexDesktopConflict(src, true, nil) {
+		if !ok || !codexrewrite.IsUUID(src.Thread()) || src.Home() == "" || !n.codexPool.MatchesSourceID(id, src) ||
+			n.codexRolloutFresh(src.Path()) || codexAppOriginIn(src, nil) && n.handoff().DesktopConflict(src, true, n.inspectRound(nil)) {
 			return false
 		}
 		if !idleDaemon {
 			return n.codexThreadUnheld(ctx, id, src)
 		}
-		if src.Path() == "" || n.runtimes.HoldsNativeThread(id, src.Thread()) || n.codexWriterLockHeldIn(src, nil) {
+		if src.Path() == "" || n.runtimes.HoldsNativeThread(id, src.Thread()) || n.handoff().OS.Held(src, n.inspectRound(nil)) {
 			return false
 		}
 		ready := n.codexPool.ReadyHome(src.Home())
 		if !ready {
 			return false
 		}
-		if n.takeovers.writers != nil {
-			writers, err := n.takeovers.writers(src)
-			return err == nil && len(writers) == 0
-		}
-		hostproc.InvalidateProcSnapshot()
-		open, complete := n.codexOpenNow(src.Path(), true)
-		return !open && complete
+		return n.handoff().OS.CLIClosed(src)
 	})
 }

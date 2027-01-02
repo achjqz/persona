@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
+
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -127,7 +129,7 @@ func (n *Node) codexAssistantHistory(ctx context.Context, q historywire.Query, o
 			return nil, state, err
 		}
 		cwd := n.resolvedCodexAssistantDir(id, storedCwd, pass.codexFacts())
-		if cwd == "" || (ownedOnly && !n.state.OwnsLaunch(id)) || n.codexBlocked(id) || !n.sessionScopeAllows(cwd) || n.restBlocked(id, cwd, keep) {
+		if cwd == "" || (ownedOnly && !n.state.OwnsLaunch(id)) || n.CodexBlocked(id) || !n.sessionScopeAllows(cwd) || n.restBlocked(id, cwd, keep) {
 			continue
 		}
 		src, ok := n.codexAssistantResumeSource(id, pass.rolloutFacts())
@@ -148,7 +150,7 @@ func (n *Node) codexAssistantHistory(ctx context.Context, q historywire.Query, o
 			return item, false
 		}
 		s := proto.Session{
-			SessionID: c.id, Title: threadTitle(c.home, c.thread), Cwd: c.cwd, Status: proto.StatusOffline,
+			SessionID: c.id, Title: codexhistory.ThreadTitle(c.home, c.thread), Cwd: c.cwd, Status: proto.StatusOffline,
 			Model: m.model, LastText: snippet(m.lastText), UpdatedAt: updated, Rev: c.st.Size(),
 			AgentName: filepath.Base(c.home), Archived: c.archived, Assistant: true,
 			Capabilities: &proto.SessionCapabilities{Read: true},

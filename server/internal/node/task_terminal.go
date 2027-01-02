@@ -6,6 +6,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/startflow"
+
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/reclaim"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
@@ -16,22 +18,17 @@ import (
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-type taskTerminalStartKey struct{}
-
-type taskTerminalStart struct {
-	token, pane string
-}
-
 // markTaskTerminal runs only for a tab created by this start. Adopted panes
 // and failed starts reused by a retry never get this marker.
 func markTaskTerminal(ctx context.Context, launch host.Launcher, pane host.PaneRef) {
-	mark, _ := ctx.Value(taskTerminalStartKey{}).(*taskTerminalStart)
+	mark := startflow.TaskFrom(ctx)
 	h, ok := launch.(*herdrHost)
 	if mark == nil || !ok || pane.ID == "" {
 		return
 	}
-	if h.ReportMetadata(ctx, pane, "persona_task", map[string]*string{reclaim.TaskToken: &mark.token}) == nil {
-		mark.pane = pane.String()
+	token := mark.Token()
+	if h.ReportMetadata(ctx, pane, "persona_task", map[string]*string{reclaim.TaskToken: &token}) == nil {
+		mark.Bound(pane.String())
 	}
 }
 
@@ -53,7 +50,7 @@ func (n *Node) TaskActivity(id, pane string) (bool, error) {
 // touch the box while a dialog, a queued prompt or an approval owns input.
 func (n *Node) TaskEditor(ctx context.Context, id, pane, agent string) (reclaim.Editor, error) {
 	if agent == "codex" {
-		v, err := n.codexScreen(ctx, pane)
+		v, err := n.composer().Screen(ctx, pane)
 		return reclaim.CodexEditor(v), err
 	}
 	text, err := n.DialogScreen(ctx, pane)

@@ -46,7 +46,7 @@ func (n *Node) SameHome(home string) bool {
 	return nodeassistant.SameScopePath(home, n.sessionScope.codex)
 }
 func (n *Node) Take(ctx context.Context, id string) (func(), error) {
-	return n.execution().InputTurn(ctx, id, &n.starts, n.books().Switches())
+	return n.execution().InputTurn(ctx, id, &n.sessionLaunch, n.books().Switches())
 }
 func (n *Node) Restrictions(ctx context.Context, id string) (bool, bool) {
 	_, a2a := termflow.RelayWake(ctx)
@@ -97,9 +97,7 @@ func (n *Node) PrepareImages(text string, images []proto.Image) (string, []strin
 	return n.attachOriginalImageNotes(text, images), paths, nil
 }
 
-func (n *Node) RolloutPath(home, id string) string { return rolloutPathIn(home, id, nil) }
-func (n *Node) ThreadID(home, path string) string  { return rolloutThreadIDIn(home, path, nil) }
-func (n *Node) Invalidate(home string)             { invalidateCodexPaginated(home) }
+func (n *Node) Invalidate(home string) { invalidateCodexPaginated(home) }
 func (n *Node) Selection(id string) (string, string) {
 	m := n.metaOf(id)
 	return m.model, m.effort

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover/codexhandoff"
+
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
@@ -66,7 +68,7 @@ func TestMarkInterrupted(t *testing.T) {
 func TestRestartIsRecordedFromTheHubsCopy(t *testing.T) {
 	old, _ := testNode(t)
 	recordtest.Set(old.state, "cut-off", recordtest.Row{Launcher: "claude", Cwd: "/work", Pane: "w1:p1", StartedAt: time.Now().Add(-2 * time.Hour)})
-	old.recordRunning("cut-off")
+	old.sessionLaunch.Branches(&old.mu, old.state).Running("cut-off")
 	sent, _ := recordtest.Get(old.state, "cut-off")
 	var kept map[string]db.NodeSession
 	var loaded map[string]recordtest.Row
@@ -88,8 +90,8 @@ func TestRecordRunningKeepsRanAt(t *testing.T) {
 	n, _ := testNode(t)
 	old, first := time.Now().Add(-time.Hour).Unix(), int64(0)
 	recordtest.Set(n.state, "s", recordtest.Row{Pane: "p", RanAt: old, StopCause: proto.StopRestart})
-	for _, again := range []func(){func() {}, func() { n.recordRunning("s") }, func() { recordtest.Put(n.state, "s", recordtest.Row{Pane: "p"}) }} {
-		n.recordRunning("s")
+	for _, again := range []func(){func() {}, func() { n.sessionLaunch.Branches(&n.mu, n.state).Running("s") }, func() { recordtest.Put(n.state, "s", recordtest.Row{Pane: "p"}) }} {
+		n.sessionLaunch.Branches(&n.mu, n.state).Running("s")
 		again() // within ranAtEvery, or a put that says nothing of it
 		st, _ := recordtest.Get(n.state, "s")
 		if first = cmp.Or(first, st.RanAt); st.RanAt <= old || st.RanAt != first || st.StopCause != proto.StopUnknown {
@@ -101,7 +103,7 @@ func TestRecordRunningKeepsRanAt(t *testing.T) {
 func TestNoteResumeFailed(t *testing.T) {
 	n, _ := testNode(t)
 	for id, err := range map[string]error{
-		"gone":  sessionexec.Refusal(codexResumeRefused, "Codex could not find its session", nil),
+		"gone":  sessionexec.Refusal(codexhandoff.ResumeRefused, "Codex could not find its session", nil),
 		"fine":  nil,
 		"maybe": modelswitch.UnconfirmedStart(errors.New("no answer from the pane")),
 		"kept":  withKeptTab(sessionexec.Refusal(proto.CodeAgentStartStalled, "stalled", nil), "w1:p1", time.Now()),

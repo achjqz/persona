@@ -1,5 +1,14 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## An event that comes once needs somewhere to wait (#52755)
+
+A node restart ends a turn with one list update, often while the node still loads its state or its runtime is not
+connected. Settling on that event alone strands the turn, and repeating it for every list that still shows the error
+reads the store on every push. `server/internal/assistant/turnresume` therefore records why an interrupted relay turn
+waits (`reason` in `conversation_turn_executions`) and the existing sweep retries only such rows. Record the evidence
+too: the row can lose its stop cause before the block passes. A turn without evidence must leave the sweep, and every
+ledger write compares the row it was judged from, so a slower settlement cannot erase a newer refusal.
+
 ## Classic terminal delivery states and refusal markers (#50115)
 
 - herdr's `done` is a live agent waiting after a completed turn, alongside `idle` and `working` for prompt delivery. Cover both sides of the paste boundary, including registration while `done`, when validating terminal state.
@@ -551,7 +560,7 @@ the new snapshot decides whether the record still belongs to the pane's Agent.
 
 - Codex 0.169 and later take `/model <model> --reasoning=<level>` for this session only. `/model <model>` alone does not keep the effort: Codex
   puts the new model on that model's default level. To keep the user's effort, type it with the model when the new model takes it
-  (`setCodexTerminalSettings` in `server/internal/node/codex_terminal_modes_shim.go`).
+  (`Modes.SetTerminalSettings` in `server/internal/node/agentexec/codex/codexstart/codexterminal/modes.go`).
 - Confirm the change from the rollout, not the screen: Codex writes `thread_settings_applied` with the thread's `model` and `reasoning_effort` as
   soon as it applies them, between turns and mid-turn. The screen's `Model changed to …` line can scroll away or be a line from earlier; read the
   screen only for Codex's refusal, and only lines that are new since the typing (a repeated refusal is printed again below the first).
@@ -1137,7 +1146,7 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   written spelling then gives one place two spellings over time: the node fixed Codex's `LegacyHome` before `~/.codex` existed, resolved `Homes` once it did, and under a linked
   ancestor every session of the default home got a `c0de-…` ID. `realPath` resolves the longest existing ancestor. A test builds the home through an explicit link so Linux CI catches it.
 - When typing a command into a herdr pane to start Codex, don't type expanded alias words: aliases may contain keys, exposing them on screen and in shell history. Write launcher words and the first message together to a 0600 file;
-  type only `personad codex-start <file>` in the pane (`codex_start.go`).
+  type only `personad codex-start <file>` in the pane (`node/agentexec/codex/codexstart/codexterminal/runner.go`).
 - **Claude sessions open in Claude desktop (or another terminal)** (2026-11-01, Mac without herdr): Claude desktop runs a real `claude` process and writes
   `~/.claude/projects` transcripts and `sessions/<pid>.json` (`entrypoint: "claude-desktop"`). Without a terminal host, Persona couldn't see it running, listed it from transcripts as
   "Not running", and phone sends attempted `claude --resume` in herdr. With herdr installed, this starts a second process writing the same session; without it, the error was
@@ -1413,7 +1422,7 @@ On a Mac running Orca, starts kept failing after 3 minutes with "the tab's shell
 
 On a Linux node with Orca, one of three starts sent in the same second failed twice with `agent_start_stalled`, "claude did not become ready within 1m0s of starting". Its tab held only about 30 empty zsh prompts: the start line was never echoed and Claude Code never ran there. No dialog had appeared, so Orca must have named claude for that pane, and `waitReady` took that alone as claude running (`started()`): it waited 1 minute for an input box instead of 3 for the shell, blamed Claude, and skipped the shell's answers (`shellmiss.go`, #1642 and #2570), which it reads only while claude has not come. Orca names an agent from a process scan by pane key and, when that fails, from its own row and terminal identity, which outlive the agent (`hostorca.go`); its `terminal.send` does not say whether the text reached the shell either. Why the line never arrived is still unknown.
 
-A start in an Orca tab now needs evidence of its own before Orca's word counts (`node/startevidence.go`): Claude Code's screen (its banner, input box or a dialog), or the start line run, meaning its start file is gone (the file removes itself first) and nothing on screen says the shell could not run it. The echo alone is not enough: a line sitting unrun after the prompt (#5450) and a line the shell answered for (a cut head, a command not found) both leave it on screen. A start whose line never showed in the tab and whose start file was never read ends after the shell's wait as `terminal_not_ready`: nothing ran, the tab is closed, and the hub's one retry opens a new one. herdr keeps its word: it names the program in front of the pane, stops once it exits (`claudeGoneWait` relies on that), and reports a line it could not send (`pane_send_failed`). `TestOrcaStartNeedsEvidenceBeyondOrcasWord` covers each case. Not covered: an Orca terminal takes one launch (`orcaHost.Run`), so the #2570 retype of a rejected line cannot run in the same Orca tab and fails as a second launch.
+A start in an Orca tab now needs evidence of its own before Orca's word counts (`node/shellmiss.go`): Claude Code's screen (its banner, input box or a dialog), or the start line run, meaning its start file is gone (the file removes itself first) and nothing on screen says the shell could not run it. The echo alone is not enough: a line sitting unrun after the prompt (#5450) and a line the shell answered for (a cut head, a command not found) both leave it on screen. A start whose line never showed in the tab and whose start file was never read ends after the shell's wait as `terminal_not_ready`: nothing ran, the tab is closed, and the hub's one retry opens a new one. herdr keeps its word: it names the program in front of the pane, stops once it exits (`claudeGoneWait` relies on that), and reports a line it could not send (`pane_send_failed`). `TestOrcaStartNeedsEvidenceBeyondOrcasWord` covers each case. Not covered: an Orca terminal takes one launch (`orcaHost.Run`), so the #2570 retype of a rejected line cannot run in the same Orca tab and fails as a second launch.
 
 ## A pane's shell may be fish: quote for it too (2026-11-10, #2867)
 
@@ -2027,7 +2036,7 @@ Closing is not durable merely because the card vanished: persist the interaction
   quotes or not, and a carriage return then runs what follows. A shell's line editor acts on more than controls
   inside quotes: a tab completes the quoted word, closes the quote and leaves the rest to the shell (bash, zsh), and
   csh ends the command at a line break. So that first message also gets its tabs as spaces, and its line breaks as
-  spaces unless a sh-family shell sources it from a start file (`typedArg`, `server/internal/node/start_agent.go`):
+  spaces unless a sh-family shell sources it from a start file (`TypedArg`, `server/internal/node/agentexec/termhost/herdr/classic/start_agent.go`):
   Orca types the line itself and does not say which shell it opened, so the user's login shell is only a guess there.
   Match what the agent shows or its transcript records against that inert text, not the text as sent; a runtime is
   sent the text itself, so the echo tie accepts either.
@@ -2437,7 +2446,7 @@ Cover unwatch before completion, a pending batch, and a later watcher in the SDK
 - To tell the two modes apart, look in Codex's log database (`<CODEX_HOME>/logs_2.sqlite`, table `logs`). The span
   for `account/read` says `rpc.transport="in-process"` (its own app-server) or `unix_socket` (the daemon). The TUI
   also shows a warning that it runs without the shared background server.
-- An effort the Codex already runs at is now left out (`node/codex_start_effort.go`). A different effort still needs
+- An effort the Codex already runs at is now left out (`node/agentexec/codex/codexstart/codexterminal/commands.go`). A different effort still needs
   `-c`, and that start still runs with the pane's environment.
 - Bare `codex` may instead be a shell function preserved by #4876. Its profile or `-c` can change the effective
   effort without appearing in the node's words. Keep the tier's flag when that function exists or its resolution

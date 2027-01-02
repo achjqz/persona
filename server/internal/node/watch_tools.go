@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/transcript"
+
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 
@@ -46,7 +48,7 @@ func (n *Node) pumpTools(w *watch) {
 		if !rollout && n.sessionScope == nil {
 			// History may come from the database while the active segment is still
 			// writing live call/output records. Prefer that segment when it exists.
-			if src, ok := n.codexPool.Source(w.id); ok && src.Path() != "" && fileExists(src.Path()) && !n.codexBlocked(w.id) && !n.ownedAssistantSource(w.id) {
+			if src, ok := n.codexPool.Source(w.id); ok && src.Path() != "" && fileExists(src.Path()) && !n.CodexBlocked(w.id) && !n.ownedAssistantSource(w.id) {
 				path, rollout = src.Path(), true
 			}
 		}
@@ -129,7 +131,7 @@ func storedLiveTools(ctx context.Context, db string, thread appdb.Thread) (store
 	}
 	cte, err := codexhistory.TurnsSQL(filepath.Dir(db), codexhistory.Thread{
 		ID: thread.ID, Paginated: thread.Paginated, RolloutPath: thread.RolloutPath,
-	}, codexRolloutReader)
+	}, transcript.OpenRollout)
 	if err != nil {
 		return state, err
 	}

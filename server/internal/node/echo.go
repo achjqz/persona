@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/echomatch"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
@@ -49,7 +51,7 @@ func (n *Node) runtimeEchoOrigin(id string) (key string, serial int, gen uint64,
 	return id, 0, 0, false
 }
 
-func recordEchoStart(n *Node, record *transcriptindex.EchoRecord, id, text string) {
+func (n *Node) recordEchoStart(record *transcriptindex.EchoRecord, id, text string) {
 	record.SessionID, record.Text, record.StartInput = id, text, true
 	key, serial, gen, ok := n.runtimeEchoOrigin(id)
 	if ok {
@@ -219,7 +221,7 @@ func (n *Node) readEchoOwned(ctx context.Context, id, clientMsgID, lookupKey str
 	}
 	// Runtime and terminal-only sends can take paths that do not write to this transcript. Commands can succeed
 	// without a user line, and an unmatchable input cannot prove its own absence.
-	if _, _, runtime := n.runtimes.Belongs(id); runtime || isCodexWaitID(id) || n.isAssistantSession(id) ||
+	if _, _, runtime := n.runtimes.Belongs(id); runtime || codexask.IsWaitID(id) || n.isAssistantSession(id) ||
 		strings.HasPrefix(strings.TrimSpace(r.Text), "/") || len(echomatch.Words(r.Text)) == 0 && r.Images == 0 && r.Literal == "" {
 		return unknown
 	}
@@ -242,7 +244,7 @@ func (n *Node) readEchoOwned(ctx context.Context, id, clientMsgID, lookupKey str
 // sendUnseen checks the original attempt again after acquiring the input lock. Another send can start a turn while
 // this one waits for that lock.
 func (n *Node) sendUnseen(ctx context.Context, id, text string, images []proto.Image, opts inputwire.SendOptions, previous transcriptindex.EchoRecord) error {
-	unlock, err := n.execution().InputTurn(ctx, id, &n.starts, n.books().Switches())
+	unlock, err := n.execution().InputTurn(ctx, id, &n.sessionLaunch, n.books().Switches())
 	if err != nil {
 		return echoUnconfirmed()
 	}

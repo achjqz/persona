@@ -10,11 +10,13 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/scan"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/startflow"
 	termflow "github.com/nwverse/persona/server/internal/node/sessionexec/terminal"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -79,12 +81,12 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 	}
 	defer os.RemoveAll(dir)
 	file := filepath.Join(dir, "start.json")
-	b, _ := json.Marshal(codexStartFile{Argv: nodekit.VisitorArgv(n.bin, id, argv, n.sessionFlags().Visitor)})
+	b, _ := json.Marshal(codexstart.StartFile{Argv: nodekit.VisitorArgv(n.bin, id, argv, n.sessionFlags().Visitor)})
 	if err := os.WriteFile(file, b, 0o600); err != nil {
 		return nil, err
 	}
 	var created *host.Created
-	if ws == "" { // a start's tab, as newTab's (startenv.go)
+	if ws == "" { // a start's tab, as newTab's (terminal_launch_env.go)
 		if created, err = createStartSpaceWithDir(ctx, launch, n.dir, cwd, filepath.Base(cwd)); err == nil && created.SlotID != "" {
 			_ = renameSlot(ctx, launch, created.SlotID, scan.TabLabel("", nil))
 		}
@@ -106,7 +108,7 @@ func (n *Node) resumeInTerminal(ctx context.Context, cwd string, argv []string, 
 	}
 	cmd := n.agentStartCommand(localInvocation(n.bin, shellQuote)+" tab-start "+localShellQuote(file), shellQuote, shells...)
 	if powerShellPane(shells...) {
-		typed, err := n.starter(ctx, launch).Type(ctx, created, ws, "", withToolEnvCommand(cmd, startToolEnvFrom(ctx), localShellQuote, shells...), true, shells...)
+		typed, err := n.starter(ctx, launch).Type(ctx, created, ws, "", withToolEnvCommand(cmd, startflow.ToolEnv(ctx), localShellQuote, shells...), true, shells...)
 		if err != nil {
 			return nil, err
 		}

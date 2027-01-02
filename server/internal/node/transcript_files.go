@@ -10,6 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexrewrite"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover/codexhandoff"
+
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident/runtimeowner"
@@ -90,7 +95,7 @@ func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.Sess
 		}
 		missing = !saved && !registered && path == ""
 		if path != "" {
-			if rolloutID(path) == "" || rolloutThreadID(src.Home(), path) != src.Thread() {
+			if codexrewrite.RolloutID(path) == "" || codexhistory.RolloutThreadID(src.Home(), path) != src.Thread() {
 				return false
 			}
 		} else if _, codex := n.codexArgv(st.Launcher()); !missing && (st.StartedAt().IsZero() || !codex) {
@@ -118,9 +123,9 @@ func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.Sess
 // stopBaseClear checks the non-list guards shared by stopInventoryClear and workspace release.
 func (n *Node) stopBaseClear(ctx context.Context, id string, allowStartWindow bool) bool {
 	if !n.RecordsLoaded() || n.isAssistantSession(id) || n.runtimeAssistant(id) || n.desktopSession(id) ||
-		n.switching().UnderWay(id) || n.uncertainResumes.Settling(id, time.Now()) || n.startingSessionHoldAfter(id, 0) ||
+		n.switching().UnderWay(id) || n.sessionLaunch.Resumes().Settling(id, time.Now()) || n.startingSessionHoldAfter(id, 0) ||
 		n.codexLoaded(id) || !allowStartWindow && n.withinStartWindowAfter(id, 0) ||
-		n.freshFork(id) || n.resolveAlias(id) != id || n.codexBlocked(id) ||
+		n.sessionLaunch.Branches(&n.mu, n.state).Pending(id) || n.ResolveAlias(id) != id || n.CodexBlocked(id) ||
 		n.runtimes.TranscriptOf(id) != "" || n.runtimes.UnlistedTranscripts()[id] || n.resumePending(id) {
 		return false
 	}
@@ -142,7 +147,7 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 }
 
 func (n *Node) resumePending(id string) bool {
-	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
+	if codexhandoff.UnconfirmedResume(id).Pending() {
 		return true
 	}
 	return n.books().Switches().Resumed(id) || n.panes.View().Claimed(id)
@@ -174,11 +179,11 @@ func (n *Node) startingSessionHoldAfter(id string, stoppedAt int64) bool {
 	n.mu.Lock()
 	proc := n.processes.Has(id)
 	n.mu.Unlock()
-	if _, live := n.agent(id); proc || live || n.processes.ExternalStartPending(id) || n.starts.get(id) != nil ||
-		n.startsBegun.Within(id, time.Now(), n.startWait(), stoppedAt) {
+	if _, live := n.agent(id); proc || live || n.processes.ExternalStartPending(id) || n.sessionLaunch.Known(id) ||
+		n.sessionLaunch.Recent().Within(id, time.Now(), n.startWait(), stoppedAt) {
 		return true
 	}
-	if st, ok := n.state.Get(id); ok && (st.AwaitingFirstMessage() || isCodexWaitID(id) && st.Pane() != "") {
+	if st, ok := n.state.Get(id); ok && (st.AwaitingFirstMessage() || codexask.IsWaitID(id) && st.Pane() != "") {
 		return true
 	}
 	_, live := n.outsideClaude(id)
@@ -188,18 +193,6 @@ func (n *Node) startingSessionHoldAfter(id string, stoppedAt int64) bool {
 func (n *Node) withinStartWindowAfter(id string, stoppedAt int64) bool {
 	st, ok := n.state.Get(id)
 	return ok && !st.StartedAt().IsZero() && st.StartedAt().UnixNano() >= stoppedAt && time.Since(st.StartedAt()) < n.startWait()
-}
-
-// startsBegun is when the latest start of each session that startLog does not hold began: a synchronous start, and a
-// conversation started again once healClaudeRefusalTranscript removed its only, refused, turn with its file. Until its
-// process is listed it has no transcript, and the record's start time can be long past (StartingSession).
-type startsBegun struct{ sessionexec.RecentStarts }
-
-func (b *startsBegun) begin(id string, keep time.Duration) func() {
-	return b.Begin(id, time.Now(), keep)
-}
-func (b *startsBegun) within(id string, d time.Duration) bool {
-	return b.Within(id, time.Now(), d, 0)
 }
 
 // codexLoaded: a ready Codex app-server of this machine has session id's thread loaded (codexOwner), with or without
@@ -282,7 +275,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *listRound) string {
 				return resolved
 			}
 		}
-		if p := rolloutPathIn(src.Home(), src.Thread(), pass.rolloutFacts()); p != "" {
+		if p := codexhistory.RolloutPathIn(src.Home(), src.Thread(), pass.rolloutFacts().reads()); p != "" {
 			if p != src.Path() {
 				n.codexPool.CacheSourcePath(id, src.Path(), p)
 			}
@@ -360,7 +353,7 @@ func (n *Node) findOwnTranscriptPath(id string, pass *listRound) string {
 	}
 	matches = newestFirstIn(matches, pass.files())
 	if len(matches) == 0 {
-		if p := n.codexPathIn(id, pass.rolloutFacts()); p != "" {
+		if p := n.identityReader().PathIn(id, pass.rolloutFacts().reads()); p != "" {
 			matches = []string{p}
 		} else if p := n.traexPathIn(id, pass.rolloutFacts()); p != "" {
 			matches = []string{p}
