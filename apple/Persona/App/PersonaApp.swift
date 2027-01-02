@@ -181,8 +181,9 @@ struct PersonaApp: App {
                 if needsRefresh {
                     Task { await model.refresh() }
                 } else if old != new {
-                    // Settings without WebSocket push updates (translation availability) still reconcile on quick returns.
-                    model.refreshTranslationSwitches()
+                    // Settings without WebSocket push updates (display settings, pins, translation, notify prefs)
+                    // still reconcile on quick returns even when the full snapshot refresh is skipped.
+                    model.refreshForegroundSettings()
                 }
 
                 // Tier 2 (deferred on cold launch so first frame & WS connect are uncontended; cooled down on brief
@@ -365,10 +366,12 @@ final class BackgroundSuspendController {
 
     typealias BeginTask = @MainActor (_ onExpire: @escaping @MainActor () -> Void) -> UIBackgroundTaskIdentifier
     typealias EndTask = @MainActor (UIBackgroundTaskIdentifier) -> Void
+    typealias Sleep = @Sendable (Duration) async throws -> Void
 
     private let grace: Duration
     private let beginTask: BeginTask
     private let endTask: EndTask
+    private let sleep: Sleep
     private var suspendTask: Task<Void, Never>?
     private var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private(set) var didSuspendLinks = false
@@ -390,11 +393,13 @@ final class BackgroundSuspendController {
             #if os(iOS)
             if id != .invalid { UIApplication.shared.endBackgroundTask(id) }
             #endif
-        }
+        },
+        sleep: @escaping Sleep = { try await Task.sleep(for: $0) }
     ) {
         self.grace = grace
         self.beginTask = beginTask
         self.endTask = endTask
+        self.sleep = sleep
     }
 
     func enteredBackground(suspend: @escaping @MainActor () -> Void) {
@@ -417,9 +422,10 @@ final class BackgroundSuspendController {
         }
         backgroundTaskID = taskID
         let grace = self.grace
+        let sleep = self.sleep
         suspendTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: grace)
+                try await sleep(grace)
             } catch {
                 return
             }

@@ -1021,17 +1021,9 @@ final class HubPairingCoordinator {
             + "不要再安排下一次唤醒，回复一句「循环已停止」即可。") // i18n-ignore
     }
 
-    /// Reconciles per-group translation availability without triggering a full snapshot refresh.
-    func refreshTranslationSwitches(in model: AppModel) {
-        for link in links {
-            if let api = model.api(link.group) {
-                Task { await TranslationSwitch.shared.read(api) }
-            }
-        }
-    }
-
-    /// Everything again from every group's hub (pull to refresh, coming back to the app).
-    func refresh(in model: AppModel) async {
+    /// Reconciles non-pushed settings and metadata across hubs when a quick foreground return keeps every socket
+    /// alive and skips the full snapshot/fleet refresh (`readSnapshot` / `loadFleets`).
+    func refreshForegroundSettings(in model: AppModel) {
         guard let api = model.api else { return }
         Task { await model.loadPins() }
         Task { await model.loadAgentsDisplay() }
@@ -1039,7 +1031,11 @@ final class HubPairingCoordinator {
         // shows here when the user comes back.
         if model.assistantConfig != nil { Task { await model.refreshAssistant() } }
         for link in links { model.scheduleManagerRosterRefresh(link.group) }
-        refreshTranslationSwitches(in: model)
+        for link in links {
+            if let groupAPI = model.api(link.group) {
+                Task { await TranslationSwitch.shared.read(groupAPI) }
+            }
+        }
         Task {
             let writes = model.muteWrites, saves = model.notifyPrefsWrites
             if let p = try? await api.notifyPrefs(device: PushRegistrar.deviceID) {
@@ -1051,6 +1047,12 @@ final class HubPairingCoordinator {
                 if saves == model.notifyPrefsWrites { LiveActivityController.shared.settings(p) }
             }
         }
+    }
+
+    /// Everything again from every group's hub (pull to refresh, coming back to the app).
+    func refresh(in model: AppModel) async {
+        guard model.api != nil else { return }
+        refreshForegroundSettings(in: model)
         // Not after the prefs above: a hub-level hub out of reach held every group's fleet back by its timeout (#4705).
         Task { await loadFleets(in: model) }
         await withTaskGroup(of: Void.self) { tasks in

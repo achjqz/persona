@@ -535,6 +535,16 @@ extension AppModel {
         linksSuspendedAt != nil || links.contains { $0.live.suspended }
     }
 
+    /// Common foreground bookkeeping shared by both full `resumeLinks()` and fast `resumeLinksQuick()`:
+    /// drops stale background wake leases, restores foreground route state, and bumps foreground cache epochs so
+    /// the next conversation open re-reads todos and extension declarations drop stale TTL entries.
+    private func recordForegroundReturn() {
+        backgroundWakeLeases.removeAll()
+        routesInForeground = true
+        TodoStore.shared.cameToFront() // the first conversation opening reads the task list (#41256)
+        ExtensionDeclarations.changed() // what the extensions declare is read again (#41159)
+    }
+
     /// Back in the app before background suspension closed the sockets (or from `.inactive`, e.g. Control Center):
     /// keep live sockets and tunnels intact, probe each connected socket with a fast replacement timeout so a silently
     /// dead link recovers quickly, and ensure any dropped link reconnects. Returns `true` when every non-demo link is
@@ -545,8 +555,7 @@ extension AppModel {
             resumeLinks()
             return false
         }
-        backgroundWakeLeases.removeAll()
-        routesInForeground = true
+        recordForegroundReturn()
         var allHealthy = true
         for link in links {
             link.live.suspended = false
@@ -564,8 +573,7 @@ extension AppModel {
 
     /// Back in the app: every group's socket opens again.
     func resumeLinks() {
-        backgroundWakeLeases.removeAll()
-        routesInForeground = true
+        recordForegroundReturn()
         let clearBackoff = RouteBackoffResumePolicy().shouldClear(
             suspendedAt: linksSuspendedAt,
             suspendedPathGeneration: linksSuspendedPathGeneration,
@@ -575,8 +583,6 @@ extension AppModel {
         linksSuspendedAt = nil
         linksSuspendedPathGeneration = nil
         addressBoard.cameToFront(at: .now) // probes from now on say what they came to (#11390)
-        TodoStore.shared.cameToFront() // the first conversation opening reads the task list (#41256)
-        ExtensionDeclarations.changed() // what the extensions declare is read again (#41159)
         reportGroups() // a period in front begins for Developing Persona's connection tally
         for link in links {
             link.live.suspended = false

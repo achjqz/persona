@@ -115,8 +115,8 @@ extension AppModel {
         await hubPairing.refresh(in: self)
     }
 
-    func refreshTranslationSwitches() {
-        hubPairing.refreshTranslationSwitches(in: self)
+    func refreshForegroundSettings() {
+        hubPairing.refreshForegroundSettings(in: self)
     }
 
     func loadFleets() async {

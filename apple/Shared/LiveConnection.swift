@@ -1595,7 +1595,7 @@ final class LiveConnection {
 /// Coordinates one-shot open and failure callbacks across `URLSessionWebSocketDelegate` and `receive` completions so
 /// handshake failures (which never fire `didOpenWithProtocol`) and post-open closes each deliver exactly one failure
 /// with the best available WebSocket close code and reason.
-private nonisolated final class LiveSocketCallbacks: Sendable {
+nonisolated final class LiveSocketCallbacks: Sendable {
     private struct State: Sendable {
         var opened = false
         var failed = false
@@ -1640,6 +1640,15 @@ private nonisolated final class LiveSocketCallbacks: Sendable {
         let wsTask = task as? URLSessionWebSocketTask
         let taskCode = wsTask?.closeCode ?? .invalid
         let taskReason = wsTask?.closeReason.flatMap { String(data: $0, encoding: .utf8) }
+        reportFailure(error, response: task.response, closeCode: taskCode, closeReason: taskReason)
+    }
+
+    func reportFailure(
+        _ error: Error,
+        response: URLResponse?,
+        closeCode taskCode: URLSessionWebSocketTask.CloseCode,
+        closeReason taskReason: String?
+    ) {
         let payload = state.withLock { s -> ((@Sendable (Error, URLResponse?, URLSessionWebSocketTask.CloseCode, String?) -> Void), URLSessionWebSocketTask.CloseCode, String?)? in
             guard !s.failed, let onFailure = s.onFailure else { return nil }
             s.failed = true
@@ -1650,7 +1659,7 @@ private nonisolated final class LiveSocketCallbacks: Sendable {
             return (onFailure, code, reason)
         }
         if let (onFailure, code, reason) = payload {
-            onFailure(error, task.response, code, reason)
+            onFailure(error, response, code, reason)
         }
     }
 }
