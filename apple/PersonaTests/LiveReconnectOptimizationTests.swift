@@ -396,6 +396,38 @@ struct LiveReconnectOptimizationTests {
         )
         #expect(secondTasksSession !== firstTasksSession)
         #expect(secondTasksSession === HubHTTPPool.shared.session)
+
+        // Open pinned video viewers must resolve the rotated pinned session per chunk read rather than holding onto
+        // an invalidated session after `HubHTTPPool.shared.reset()`, while unpinned viewers keep their owned session.
+        let pinnedVideoURL = pinnedURL.appendingPathComponent("api/v1/machines/m1/file/download")
+        let firstVideoPinned = VideoFileSource.resolveSession(
+            for: pinnedVideoURL,
+            config: pinnedConfig,
+            ownedSession: nil,
+            fallbackSession: pooledAPI.session
+        )
+        #expect(firstVideoPinned === secondPinned)
+
+        HubHTTPPool.shared.reset()
+        let secondVideoPinned = VideoFileSource.resolveSession(
+            for: pinnedVideoURL,
+            config: pinnedConfig,
+            ownedSession: nil,
+            fallbackSession: pooledAPI.session
+        )
+        #expect(secondVideoPinned !== firstVideoPinned)
+        #expect(secondVideoPinned === pinnedConfig.session(for: pinnedVideoURL, otherwise: HubHTTPPool.shared.session))
+
+        let ownedVideoSession = URLSession(configuration: .ephemeral)
+        defer { ownedVideoSession.invalidateAndCancel() }
+        #expect(
+            VideoFileSource.resolveSession(
+                for: plainURL.appendingPathComponent("api/v1/machines/m1/file/download"),
+                config: plainConfig,
+                ownedSession: ownedVideoSession,
+                fallbackSession: pooledAPI.session
+            ) === ownedVideoSession
+        )
     }
 
     @Test func lateFrameAndAuthoritativeErrorFromStaleAttemptAreIgnored() async throws {
