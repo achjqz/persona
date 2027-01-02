@@ -794,6 +794,9 @@ final class LiveConnection {
     @ObservationIgnored var postOpenHelloTimeout: Duration = LiveConnection.defaultPostOpenHelloTimeout
     @ObservationIgnored var hedgeDelay: Duration = LiveConnection.defaultHedgeDelay
     @ObservationIgnored var probeHedgeAfter: Duration = LiveConnection.defaultProbeHedgeAfter
+    // Supersede all earlier timers, including foreground probes, when a new
+    // network path takes responsibility for recovering the underlying transport.
+    @ObservationIgnored private var transportProbe = 0
     @ObservationIgnored private var lastPong = Date.distantPast
     /// The app is in the background: nothing opens the socket (a reconnect after a failure, the network coming back, a
     /// refresh finishing) but `wake()`, for a silent push. iOS suspends an app with its socket open, and the hub takes
@@ -1035,9 +1038,10 @@ final class LiveConnection {
     /// The network path changed (Wi-Fi to cellular) or the app returned from a brief background pause: a socket on an
     /// old interface can go quiet without failing. Ping now; when `replaceAfter` is set, replace the socket promptly if
     /// neither a pong nor any server frame arrives in time.
-    func probe(replaceAfter: Duration? = nil) {
+    func probe(replaceAfter: Duration? = nil, recoverTransport: (@MainActor () -> Bool)? = nil) {
         guard let task, state == .connected else { return }
-        ping(task, generation, replaceAfter: replaceAfter)
+        if recoverTransport != nil { transportProbe += 1 }
+        ping(task, generation, replaceAfter: replaceAfter, recoverTransport: recoverTransport)
     }
 
     /// The config selected by an attempt already in progress, or the current config when routing has finished.
@@ -1457,9 +1461,11 @@ final class LiveConnection {
 
     /// One ping: its pong refreshes `lastHeard` and the round trip, and decides `stalled`. A transport error on
     /// `sendPing` closes the dead socket immediately instead of waiting out `deadAfter`. When `replaceAfter` is set,
-    /// starts a standby replacement socket mid-way through the window (keeping the current socket open if pong arrives
-    /// first) and promotes or replaces promptly when the window expires.
-    private func ping(_ t: URLSessionWebSocketTask, _ gen: Int, replaceAfter: Duration? = nil) {
+    /// starts a standby replacement socket mid-way through the window (when no transport-recovery callback owns
+    /// teardown, keeping the current socket open if pong arrives first) and promotes or replaces promptly when the
+    /// window expires.
+    private func ping(_ t: URLSessionWebSocketTask, _ gen: Int, replaceAfter: Duration? = nil,
+                      recoverTransport: (@MainActor () -> Bool)? = nil) {
         let sent = Date.now
         t.sendPing { [weak self, weak t] error in
             Task { @MainActor in
@@ -1480,14 +1486,15 @@ final class LiveConnection {
         }
         if let replaceAfter {
             cancelProbeRace()
-            let canRaceStandby = route == nil && config?.isDemo != true && !suspended && incompatible == .ok && !rejected
-            probeTask = Task { @MainActor [weak self, weak t] in
+            let canRaceStandby = recoverTransport == nil && route == nil && config?.isDemo != true && !suspended && incompatible == .ok && !rejected
+            probeTask = Task { @MainActor [weak self, weak t, transportProbe] in
                 if canRaceStandby, let self, self.probeHedgeAfter > .zero {
                     let half = replaceAfter / 2
                     let hedgeWait = self.probeHedgeAfter < half ? self.probeHedgeAfter : half
                     try? await Task.sleep(for: hedgeWait)
                     guard !Task.isCancelled, let t, gen == self.generation, self.state == .connected,
-                          self.task === t, self.lastHeard < sent else { return }
+                          self.task === t, self.lastHeard < sent, !self.suspended,
+                          self.transportProbe == transportProbe else { return }
                     if let currentConfig = self.config, !currentConfig.isDemo, !self.suspended {
                         self.startProbeReplacement(currentConfig, probeGen: gen, sent: sent)
                     }
@@ -1497,7 +1504,8 @@ final class LiveConnection {
                     try? await Task.sleep(for: replaceAfter)
                 }
                 guard let self, !Task.isCancelled, let t, gen == self.generation, self.state == .connected,
-                      self.task === t, self.lastHeard < sent else { return }
+                      self.task === t, self.lastHeard < sent, !self.suspended,
+                      self.transportProbe == transportProbe, recoverTransport?() != false else { return }
                 if let standby = self.probeReplacement {
                     // Promote the already-in-flight standby socket into `.connecting` instead of discarding its handshake.
                     self.promoteProbeReplacementToConnecting(standby)
