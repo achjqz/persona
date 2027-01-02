@@ -594,6 +594,17 @@ extension AppModel {
         }
     }
 
+    /// Whether at least one background wake lease (`persona_wake`, HealthKit workout wake) currently owns the links.
+    var hasActiveBackgroundWake: Bool { !backgroundWakeLeases.isEmpty }
+
+    /// Suspends links when the background grace window expires (or iOS expires its background task), unless a
+    /// background wake lease is currently active — in which case suspension is deferred to the final
+    /// `endBackgroundWake` so in-flight wake work is never cut off mid-flight.
+    func suspendLinksForGraceExpiry() {
+        guard backgroundWakeLeases.isEmpty, !areLinksSuspended else { return }
+        suspendLinks()
+    }
+
     /// In the background: every socket closes (the hubs wake the phone with a silent push when they need it).
     func suspendLinks() {
         routesInForeground = false

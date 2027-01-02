@@ -245,6 +245,67 @@ struct LiveReconnectOptimizationTests {
         #expect(ExtensionDeclarations.revision == extQuickBefore + 1)
     }
 
+    @Test func graceExpiryDefersSuspensionWhileBackgroundWakeLeaseIsActive() async throws {
+        let stateFolder = FileManager.default.temporaryDirectory
+            .appending(path: "LiveReconnectOptimizationTests-defer-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let suiteName = "LiveReconnectOptimizationTests.defer.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer {
+            try? FileManager.default.removeItem(at: stateFolder)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let hub = PairedHub(
+            id: "defer-hub",
+            config: ServerConfig(url: URL(string: "https://defer-hub.invalid")!, token: "t"),
+            group: "",
+            hubID: "defer-hub"
+        )
+        let model = AppModel(
+            stateFolder: stateFolder,
+            readHubRegistry: { .registry(HubRegistry()) },
+            hubSelectionDefaults: defaults
+        )
+        model.saveRegistryForTests = { _ in }
+        model.linkHooksForTests = (transport: { _ in Data() }, socket: { SyncSocket() })
+        model.registry = HubRegistry(hubs: [hub])
+        model.hubGroup = ""
+        model.buildLinks()
+        let link = try #require(model.hub)
+
+        let sleepGate = ManualSleepGate()
+        var endedIDs: [Int] = []
+        let controller = BackgroundSuspendController(
+            grace: .seconds(10),
+            beginTask: { _ in UIBackgroundTaskIdentifier(rawValue: 77) },
+            endTask: { endedIDs.append($0.rawValue) },
+            sleep: { _ in try await sleepGate.wait() }
+        )
+
+        // Enter background, then acquire an active wake lease before the 10s grace expires.
+        controller.enteredBackground(
+            shouldSuspend: { [model] in !model.hasActiveBackgroundWake },
+            suspend: { [model] in model.suspendLinksForGraceExpiry() }
+        )
+        for _ in 0..<4 { await Task.yield() }
+        let wakeLease = model.beginBackgroundWake(group: "")
+        #expect(model.hasActiveBackgroundWake)
+
+        // Grace timer expires while wake lease is still running: must NOT disconnect or set `suspended`,
+        // while still ending the grace background task grant.
+        #expect(sleepGate.fireOne())
+        for _ in 0..<4 { await Task.yield() }
+        #expect(endedIDs == [77])
+        #expect(!controller.didSuspendLinks)
+        #expect(!model.areLinksSuspended)
+        #expect(!link.live.suspended)
+
+        // Final `endBackgroundWake` performs the deferred suspension cleanly.
+        model.endBackgroundWake(wakeLease, isBackground: { true })
+        #expect(model.areLinksSuspended)
+        #expect(link.live.suspended)
+    }
+
     @Test func refreshForegroundSettingsReconcilesTranslationAndAgentsDisplayWithoutFullRefresh() async throws {
         let stateFolder = FileManager.default.temporaryDirectory
             .appending(path: "LiveReconnectOptimizationTests-fg-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -328,6 +389,7 @@ struct LiveReconnectOptimizationTests {
         #expect(probes.reentrantExpire > 0, "must exercise re-entrant expiration inside beginBackgroundTask")
         #expect(probes.taskDenied > 0, "must exercise denied background task (.invalid)")
         #expect(probes.wakeLeaseSuspendedDuringGrace > 0, "must exercise wake-lease suspension during pending grace")
+        #expect(probes.graceDeferredByActiveWakeLease > 0, "must exercise grace/expiry deferral while wake lease is active")
         #expect(probes.fullResumeAfterSuspend > 0, "must exercise full resume after suspension")
     }
 
@@ -400,6 +462,7 @@ struct LiveReconnectOptimizationTests {
         case endTaskBeforeSuspendOnExpiry
         case ignoreWakeLeaseSuspensionOnReturn
         case skipForegroundCacheInvalidationOnQuickReturn
+        case suspendDespiteActiveWakeLease
     }
 
     private struct BackgroundGraceProbes {
@@ -410,6 +473,7 @@ struct LiveReconnectOptimizationTests {
         var reentrantExpire = 0
         var taskDenied = 0
         var wakeLeaseSuspendedDuringGrace = 0
+        var graceDeferredByActiveWakeLease = 0
         var fullResumeAfterSuspend = 0
     }
 
@@ -528,11 +592,20 @@ struct LiveReconnectOptimizationTests {
                 reentrantExpireNextTask = (mode == 1)
                 eventLog.removeAll()
                 inBackground = true
-                controller.enteredBackground { [model] in
-                    eventLog.append("suspend")
-                    model.suspendLinks()
-                    oracleLinksSuspended = true
-                }
+                controller.enteredBackground(
+                    shouldSuspend: { [model] in
+                        mutant == .suspendDespiteActiveWakeLease ? true : !model.hasActiveBackgroundWake
+                    },
+                    suspend: { [model] in
+                        eventLog.append("suspend")
+                        if mutant == .suspendDespiteActiveWakeLease {
+                            model.suspendLinks()
+                        } else {
+                            model.suspendLinksForGraceExpiry()
+                        }
+                        oracleLinksSuspended = true
+                    }
+                )
                 await pump()
 
                 if mode == 0 {
@@ -580,11 +653,17 @@ struct LiveReconnectOptimizationTests {
                 }
             case 2:
                 // Grace timer elapses.
+                let hadActiveWake = !oracleWakeLeases.isEmpty
+                eventLog.removeAll()
                 if sleepGate.fireOne() {
-                    eventLog.removeAll()
                     await pump()
                     probes.graceElapsed += 1
-                    if !model.areLinksSuspended || !oracleLinksSuspended {
+                    if hadActiveWake {
+                        probes.graceDeferredByActiveWakeLease += 1
+                        if link.live.suspended {
+                            violations.append("step \(step): grace expiry cut off active background wake lease")
+                        }
+                    } else if !model.areLinksSuspended || !oracleLinksSuspended {
                         violations.append("step \(step): grace elapsed without suspending links")
                     }
                     if !activeGrants.isEmpty {
@@ -599,6 +678,7 @@ struct LiveReconnectOptimizationTests {
             case 3:
                 // OS expires the background task synchronously before timer.
                 if let expire = pendingExpire, !activeGrants.isEmpty {
+                    let hadActiveWake = !oracleWakeLeases.isEmpty
                     pendingExpire = nil
                     eventLog.removeAll()
                     if mutant == .endTaskBeforeSuspendOnExpiry {
@@ -613,7 +693,12 @@ struct LiveReconnectOptimizationTests {
                     }
                     await pump()
                     probes.osEarlyExpire += 1
-                    if !model.areLinksSuspended && mutant != .endTaskBeforeSuspendOnExpiry {
+                    if hadActiveWake {
+                        probes.graceDeferredByActiveWakeLease += 1
+                        if link.live.suspended {
+                            violations.append("step \(step): OS expiry cut off active background wake lease")
+                        }
+                    } else if !model.areLinksSuspended && mutant != .endTaskBeforeSuspendOnExpiry {
                         violations.append("step \(step): OS expiry did not suspend links synchronously")
                     }
                     if !activeGrants.isEmpty {
